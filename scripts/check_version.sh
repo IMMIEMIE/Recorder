@@ -1,7 +1,7 @@
 #!/bin/bash
 # Fails when the single version in VERSION and the places that must follow it disagree:
 # the Android build script (versionName/versionCode), the macOS build/package scripts, version
-# mentions in README.md, and (if present) an already built dist/声笺.app.
+# mentions in README.md / README.en.md, and (if present) an already built dist/声笺.app.
 # Usage: scripts/check_version.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -48,11 +48,14 @@ if grep -Eq '声笺[ -]v?[0-9]+\.[0-9]+\.[0-9]+' scripts/package.sh; then
   bad "scripts/package.sh 含有写死的版本号"
 fi
 
-# README.md: any macOS/Android release asset name or "声笺 x.y.z" mention must equal VERSION
-# (the Windows x86 build has its own version and file names and is not checked).
-while IFS= read -r found; do
-  [ "$found" = "$version" ] || bad "README.md 提到 $found，VERSION 为 $version"
-done < <(grep -Eo '(声笺-|Recorder-|声笺 v?)[0-9]+\.[0-9]+\.[0-9]+' README.md | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true)
+# README.md / README.en.md: any macOS/Android release asset name or "声笺 x.y.z" / "Sonoleaf x.y.z"
+# mention must equal VERSION (the Windows builds have their own versions and file names and are not checked).
+for readme in README.md README.en.md; do
+  [ -f "$readme" ] || continue
+  while IFS= read -r found; do
+    [ "$found" = "$version" ] || bad "$readme 提到 $found，VERSION 为 $version"
+  done < <(grep -Eo '(声笺-|Recorder-|声笺 v?|Sonoleaf v?)[0-9]+\.[0-9]+\.[0-9]+' "$readme" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true)
+done
 
 # A built app (not required): CFBundleShortVersionString is VERSION, CFBundleVersion the integer build number
 # (same formula as Android's versionCode).
