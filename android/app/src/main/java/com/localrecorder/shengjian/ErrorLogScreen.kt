@@ -26,9 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localrecorder.diagnostics.ErrorLogEntry
-import com.localrecorder.live.GeminiLiveAdapter
 import com.localrecorder.live.LiveServiceProfile
-import com.localrecorder.live.SonioxAdapter
 import com.localrecorder.shengjian.ui.theme.Design
 import java.text.DateFormat
 import java.text.SimpleDateFormat
@@ -193,13 +191,10 @@ private fun categoryTitle(category: String): Int = when (category) {
     else -> R.string.error_log_category_session_error
 }
 
-private fun serviceName(entry: ErrorLogEntry): String = when (entry.protocolID) {
-    LiveServiceProfile.QWEN_PROTOCOL_ID -> "Qwen LiveTranslate"
-    GeminiLiveAdapter.PROTOCOL_ID -> "Gemini Live"
-    LiveServiceProfile.VOLC_AST_PROTOCOL_ID -> "Seed-LiveInterpret 2.0"
-    SonioxAdapter.PROTOCOL_ID -> "Soniox"
+private fun serviceName(entry: ErrorLogEntry): String = when (val protocol = entry.protocolID) {
     "audio-input" -> entry.sessionParams["audioSource"].orEmpty()
-    else -> entry.protocolID.orEmpty()
+    null -> ""
+    else -> LiveServiceProfile.builtInDisplayName(protocol) ?: protocol
 }
 
 private fun localTime(entry: ErrorLogEntry): String =
