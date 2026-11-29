@@ -12,6 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.ZoneId
 import java.util.concurrent.Executors
@@ -61,6 +62,37 @@ class SeedLiveInterpretTests {
 
     private val callbacks = Executors.newSingleThreadExecutor()
 
+    private fun packFloat32Le(vararg values: Float): ByteArray {
+        val out = ByteArray(values.size * 4)
+        for (i in values.indices) {
+            val bits = values[i].toRawBits()
+            val o = i * 4
+            out[o] = (bits and 0xFF).toByte()
+            out[o + 1] = ((bits ushr 8) and 0xFF).toByte()
+            out[o + 2] = ((bits ushr 16) and 0xFF).toByte()
+            out[o + 3] = ((bits ushr 24) and 0xFF).toByte()
+        }
+        return out
+    }
+
+    private fun packInt16Le(vararg values: Short): ByteArray {
+        val out = ByteArray(values.size * 2)
+        for (i in values.indices) {
+            val v = values[i].toInt()
+            val o = i * 2
+            out[o] = (v and 0xFF).toByte()
+            out[o + 1] = ((v ushr 8) and 0xFF).toByte()
+        }
+        return out
+    }
+
+    private fun expectedMockPcm16(): ByteArray {
+        val unit = packInt16Le(-32768, -16384, 0, 16384, 32767, 8192)
+        val out = ByteArrayOutputStream(4800)
+        repeat(400) { out.write(unit) }
+        return out.toByteArray()
+    }
+
     private inner class Probe(timeoutMs: Long = 30_000) : LiveTransport.Listener {
         @Volatile var ready = false
         @Volatile var ended = false
@@ -71,6 +103,7 @@ class SeedLiveInterpretTests {
         @Volatile var audioError: LiveMessage? = null
         @Volatile var callbackCount = 0
         @Volatile var lastFinishedMessage = ""
+        val audioPcm = ByteArrayOutputStream()
         val events = LiveTranslateEvents()
         private val decoder = LiveTranslateAudioDecoder()
         val client = SeedLiveInterpretClient(
@@ -90,7 +123,10 @@ class SeedLiveInterpretTests {
             callbackCount++
             events.apply(event)
             try {
-                decoder.consume(event)?.let { audioBytes += it.size }
+                decoder.consume(event)?.let {
+                    audioPcm.write(it)
+                    audioBytes += it.size
+                }
             } catch (e: LiveTranslateException) {
                 audioError = e.liveMessage
             }
@@ -168,6 +204,90 @@ class SeedLiveInterpretTests {
         assertEquals("today", VolcAstSubtitleMerger.append("to", "day"))
         assertEquals("a and", VolcAstSubtitleMerger.append("a ", "and"))
         assertEquals("你好，世界", VolcAstSubtitleMerger.append("你好", "，世界"))
+    }
+
+    @Test
+    fun float32PcmDecoderPrecisionFramingAndOggGuard() {
+        val samples = floatArrayOf(
+            -1.0f, -0.5f, 0.0f, -0.0f, 0.5f, 1.0f, 0.25f,
+            1.5f, -1.5f, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NaN,
+        )
+        val expectedShorts = shortArrayOf(
+            -32768, -16384, 0, 0, 16384, 32767, 8192,
+            32767, -32768, 32767, -32768, 0,
+        )
+        for (i in samples.indices) {
+            assertEquals("sample[${samples[i]}]", expectedShorts[i], VolcAstFloat32PcmDecoder.floatToInt16(samples[i]))
+        }
+
+        val rawF32 = packFloat32Le(*samples)
+        val expectedPcm16 = packInt16Le(*expectedShorts)
+
+        val unsplit = VolcAstFloat32PcmDecoder()
+        val unsplitResult = unsplit.consume(rawF32)
+        assertEquals(VolcAstFloat32PcmDecoder.Result.Pcm(expectedPcm16), unsplitResult)
+        assertFalse(unsplit.hasIncompleteBytes)
+        assertFalse(unsplit.finish())
+
+        // Non-4-byte chunk splits (1-, 2-, and 3-byte remainders, including <4-byte opening chunks).
+        val splitDecoder = VolcAstFloat32PcmDecoder()
+        val reassembled = ByteArrayOutputStream()
+        val splitPoints = intArrayOf(0, 1, 3, 6, 7, 13, 18, 25, 31, rawF32.size)
+        for (i in 0 until splitPoints.size - 1) {
+            val res = splitDecoder.consume(rawF32.copyOfRange(splitPoints[i], splitPoints[i + 1]))
+            assertTrue("chunk $i must stay valid PCM", res is VolcAstFloat32PcmDecoder.Result.Pcm)
+            reassembled.write((res as VolcAstFloat32PcmDecoder.Result.Pcm).bytes)
+        }
+        assertArrayEquals("split stream must match unsplit Int16 output byte-for-byte", expectedPcm16, reassembled.toByteArray())
+        assertFalse(splitDecoder.hasIncompleteBytes)
+        assertFalse(splitDecoder.finish())
+
+        // 1, 2, or 3 incomplete trailing bytes at turn end.
+        for (extra in 1..3) {
+            val truncDecoder = VolcAstFloat32PcmDecoder()
+            val payload = packFloat32Le(0.5f, -0.5f) + ByteArray(extra) { 0x55 }
+            assertEquals(
+                VolcAstFloat32PcmDecoder.Result.Pcm(packInt16Le(16384, -16384)),
+                truncDecoder.consume(payload),
+            )
+            assertTrue("tail of $extra bytes must be tracked", truncDecoder.hasIncompleteBytes)
+            assertTrue("finish must report incomplete tail ($extra)", truncDecoder.finish())
+            assertFalse(truncDecoder.hasIncompleteBytes)
+            assertFalse(truncDecoder.finish())
+        }
+
+        // OggS detection: full header, split header, and no mid-stream false positive.
+        val oggFull = VolcAstFloat32PcmDecoder()
+        assertEquals(VolcAstFloat32PcmDecoder.Result.InvalidFormat, oggFull.consume("OggS\u0000\u0002".toByteArray()))
+        assertFalse(oggFull.hasIncompleteBytes)
+        assertFalse(oggFull.finish())
+
+        val oggSplit = VolcAstFloat32PcmDecoder()
+        assertEquals(VolcAstFloat32PcmDecoder.Result.Pcm(ByteArray(0)), oggSplit.consume("Og".toByteArray()))
+        assertEquals(VolcAstFloat32PcmDecoder.Result.InvalidFormat, oggSplit.consume("gS\u0000\u0002".toByteArray()))
+        assertFalse(oggSplit.hasIncompleteBytes)
+        assertFalse(oggSplit.finish())
+
+        val midStream = VolcAstFloat32PcmDecoder()
+        assertEquals(VolcAstFloat32PcmDecoder.Result.Pcm(packInt16Le(0)), midStream.consume(packFloat32Le(0.0f)))
+        assertEquals(VolcAstFloat32PcmDecoder.Result.Pcm(packInt16Le(32767)), midStream.consume("OggS".toByteArray()))
+
+        // StartSession target_audio omits bits (default 0 -> 24 kHz Float32 LE per AST 2.0 spec) and keeps denoise=false.
+        val cfg = LiveTranslateConfig(catalog = LiveServiceCatalog(LiveServiceProfile.seedLiveInterpret()), audioOutput = true)
+        val req = SeedLiveInterpretClient.buildStartSessionRequest("sid-1", "cid-1", cfg)
+        assertEquals(VolcAstAudio(format = "pcm", rate = 24_000, bits = 0, channel = 1), req.targetAudio)
+        assertEquals(false, req.denoise)
+
+        // LiveTranslateAudioDecoder surfaces AudioIncomplete directly from final incomplete flag without dummy bytes.
+        val downstream = LiveTranslateAudioDecoder()
+        assertArrayEquals(
+            packInt16Le(16384),
+            downstream.consume(LiveSessionEvent.Audio("out-1", packInt16Le(16384), final = false, eventID = "e1")),
+        )
+        val err = runCatching {
+            downstream.consume(LiveSessionEvent.Audio("out-1", null, final = true, eventID = "e2", incomplete = true))
+        }.exceptionOrNull()
+        assertTrue(err is LiveTranslateException && err.liveMessage == LiveMessage.AudioIncomplete)
     }
 
     @Test
@@ -252,7 +372,7 @@ class SeedLiveInterpretTests {
         assertEquals(1.2, row.seconds, 0.0)
         assertEquals(0, s2t.audioBytes)
 
-        // S2S with 24 kHz PCM16 split on odd byte boundary
+        // S2S with 24 kHz Float32 LE split across 1-, 2-, and 3-byte non-4-byte boundaries
         val s2s = Probe()
         s2s.connect("/ok", audio = true)
         s2s.waitFor { s2s.ready || s2s.ended }
@@ -263,6 +383,7 @@ class SeedLiveInterpretTests {
         assertNull(s2s.error)
         assertNull(s2s.audioError)
         assertEquals(4800, s2s.audioBytes)
+        assertArrayEquals(expectedMockPcm16(), s2s.audioPcm.toByteArray())
 
         // Repeated words, short prefixes, and authoritative End replacement over wire
         val repeatProbe = Probe()
@@ -280,16 +401,69 @@ class SeedLiveInterpretTests {
         assertEquals("你好，世界！", repeatProbe.events.translation(repeatRow).text)
         assertTrue(repeatProbe.events.translation(repeatRow).done)
 
-        // OggS defensive rejection stops audio without breaking subtitles
-        val ogg = Probe()
-        ogg.connect("/ogg-audio", audio = true)
-        ogg.waitFor { ogg.ready || ogg.ended }
-        assertEquals(AppendResult.SENT, ogg.client.append(ByteArray(640) { 1 }))
-        ogg.client.finish()
-        ogg.waitFor { ogg.ended }
-        assertNull(ogg.error)
-        assertEquals(LiveMessage.AudioInvalidFormat, ogg.audioError)
-        assertEquals("你好，世界🌏。", ogg.events.translation(ogg.events.rows.values.single()).text)
+        // OggS defensive rejection (full and split opening header) stops audio without breaking subtitles
+        for (oggRoute in listOf("/ogg-audio", "/ogg-audio-split")) {
+            val ogg = Probe()
+            ogg.connect(oggRoute, audio = true)
+            ogg.waitFor { ogg.ready || ogg.ended }
+            assertEquals(AppendResult.SENT, ogg.client.append(ByteArray(640) { 1 }))
+            ogg.client.finish()
+            ogg.waitFor { ogg.ended }
+            assertNull(ogg.error)
+            assertEquals(oggRoute, LiveMessage.AudioInvalidFormat, ogg.audioError)
+            assertEquals(oggRoute, 0, ogg.audioBytes)
+            assertEquals(oggRoute, "你好，世界🌏。", ogg.events.translation(ogg.events.rows.values.single()).text)
+        }
+    }
+
+    @Test
+    fun incompleteFloat32TailSurfacesAudioIncompleteWhileKeepingSubtitles() {
+        val expectedPrefix = packInt16Le(-32768, -16384, 0, 16384, 32767, 8192)
+        for (route in listOf(
+            "/incomplete-audio-1",
+            "/incomplete-audio-2",
+            "/incomplete-audio-3",
+            "/incomplete-audio-next-turn",
+            "/incomplete-audio-no-end",
+        )) {
+            val probe = Probe()
+            probe.connect(route, audio = true)
+            probe.waitFor { probe.ready || probe.ended }
+            assertTrue(probe.ready)
+            assertEquals(AppendResult.SENT, probe.client.append(ByteArray(640) { 1 }))
+            probe.waitFor { probe.events.rows.values.any { it.source.text == "Hello world" } }
+            probe.client.finish()
+            probe.waitFor { probe.ended }
+            assertNull("clean transport end ($route)", probe.error)
+            assertEquals("incomplete tail error ($route)", LiveMessage.AudioIncomplete, probe.audioError)
+            assertArrayEquals("only valid Float32 prefix decoded ($route)", expectedPrefix, probe.audioPcm.toByteArray())
+            val row = probe.events.rows.values.single { it.source.text.isNotEmpty() }
+            assertEquals("Hello world.", row.source.text)
+            assertEquals("你好，世界🌏。", probe.events.translation(row).text)
+        }
+
+        // End-to-end through LiveSession in AFTER_FINAL and STREAMING modes.
+        for ((route, timing, expectedSpoken) in listOf(
+            Triple("/incomplete-audio-2", PlaybackTiming.AFTER_FINAL, ByteArray(0)),
+            Triple("/incomplete-audio-3", PlaybackTiming.STREAMING, expectedPrefix),
+        )) {
+            val device = Device()
+            val profile = LiveServiceProfile.seedLiveInterpret(endpoint = volcBase + route)
+            val config = LiveTranslateConfig(catalog = LiveServiceCatalog(profile), audioOutput = true, playbackTiming = timing)
+            device.post { device.session.start(config, "mock-volc-key") }
+            device.waitFor("recording ($route)") { it.state == SessionState.RECORDING }
+            device.onChunk!!(ByteArray(640) { 1 })
+            device.waitFor("incomplete notice ($route)") { it.noticeMessage == LiveMessage.AudioIncomplete }
+            device.post { device.session.stop() }
+            device.waitFor("idle ($route)") { it.state == SessionState.IDLE }
+            assertEquals("", device.snapshot.error)
+            assertEquals(LiveMessage.AudioIncomplete, device.snapshot.noticeMessage)
+            assertArrayEquals("spoken PCM ($route)", expectedSpoken, device.spokenBytesData())
+            val row = device.snapshot.rows.single { it.marker.isEmpty() }
+            assertEquals("Hello world.", row.source)
+            assertEquals("你好，世界🌏。", row.translation)
+            assertTrue(row.sourceDone && row.translationDone)
+        }
     }
 
     @Test
@@ -329,6 +503,8 @@ class SeedLiveInterpretTests {
         private val thread = Executors.newSingleThreadScheduledExecutor()
         @Volatile var snapshot = SessionSnapshot()
         @Volatile var spokenBytes = 0
+        private val spokenPcm = ByteArrayOutputStream()
+        fun spokenBytesData(): ByteArray = synchronized(spokenPcm) { spokenPcm.toByteArray() }
         @Volatile var onChunk: ((ByteArray) -> Unit)? = null
         val savedRecords = mutableListOf<SessionRecord>()
         val recorder = SessionRecorder(
@@ -358,7 +534,11 @@ class SeedLiveInterpretTests {
         override fun stopCapture() { onChunk = null }
         override fun speech() = object : SpeechOutput {
             override fun start(volume: Float) = Unit
-            override fun append(pcm: ByteArray): Boolean { spokenBytes += pcm.size; return true }
+            override fun append(pcm: ByteArray): Boolean {
+                synchronized(spokenPcm) { spokenPcm.write(pcm) }
+                spokenBytes += pcm.size
+                return true
+            }
             override fun finish(done: () -> Unit) = done()
             override fun stop() = Unit
         }
@@ -397,6 +577,7 @@ class SeedLiveInterpretTests {
         assertEquals(listOf("First turn.", "Hello world."), textRows.map { it.source })
         assertEquals(listOf("第一句。", "你好，世界🌏。"), textRows.map { it.translation })
         assertEquals(4800, device.spokenBytes)
+        assertArrayEquals(expectedMockPcm16(), device.spokenBytesData())
         val persisted = synchronized(device.savedRecords) { device.savedRecords.last() }
         val persistedTexts = persisted.rows.filter { it.kind == com.localrecorder.sessions.SessionRow.KIND_TEXT }
         assertEquals("finalized sentence must not be duplicated after reconnect", listOf("First turn.", "Hello world."), persistedTexts.map { it.source })

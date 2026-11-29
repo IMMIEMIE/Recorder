@@ -21,7 +21,8 @@ class LiveTranslateAudioDecoder {
         if (item in completed) return null
         if (event.final) {
             completed.add(item)
-            if (tails.remove(item) != null) throw LiveTranslateException(LiveMessage.AudioIncomplete)
+            val hadTail = tails.remove(item) != null
+            if (hadTail || event.incomplete) throw LiveTranslateException(LiveMessage.AudioIncomplete)
             return null
         }
         val chunk = event.samples ?: throw LiveTranslateException(LiveMessage.AudioInvalidFormat)

@@ -103,9 +103,11 @@ final class SeedLiveInterpretClient: NSObject, URLSessionWebSocketDelegate, @unc
         let sourceLanguage = profile.resolvedSourceLanguage(targetLanguage: configuration.language)
         // Official Volcengine AST 2.0 demo uses format="wav" for 16 kHz mono PCM16 uplink chunks.
         let sourceAudio = VolcAstAudio(format: "wav", rate: 16_000, bits: 16, channel: 1)
-        // Request 24 kHz mono PCM16 output in s2s mode to directly feed the existing playback pipeline.
+        // Per Volcengine / BytePlus AST 2.0 spec, target_audio format="pcm" at rate=24000 always
+        // outputs mono 32-bit IEEE 754 little-endian float PCM ([-1.0, 1.0]); omit bits to match
+        // official AST 2.0 requests and convert Float32 LE -> Int16 LE before playback.
         let targetAudio: VolcAstAudio? = configuration.audioOutput
-            ? VolcAstAudio(format: "pcm", rate: 24_000, bits: 16, channel: 1)
+            ? VolcAstAudio(format: "pcm", rate: 24_000, channel: 1)
             : nil
         return VolcAstTranslateRequest(
             requestMeta: VolcAstRequestMeta(
@@ -325,6 +327,122 @@ final class SeedLiveInterpretClient: NSObject, URLSessionWebSocketDelegate, @unc
     }
 }
 
+/// Stateful per-turn decoder for Volcengine / BytePlus Seed-LiveInterpret 2.0 24 kHz PCM output.
+///
+/// Official AST 2.0 `target_audio` (`format: "pcm", rate: 24000`) streams mono 32-bit IEEE 754
+/// little-endian floating-point PCM (`[-1.0, 1.0]`). This decoder:
+/// - Rejects compressed Ogg containers (`"OggS"`) at the start of a turn, even across <4-byte splits,
+///   without false positives once PCM decoding has started.
+/// - Reassembles arbitrary 1..3 byte leftovers across `TTS_RESPONSE` frames onto 4-byte sample boundaries.
+/// - Converts each IEEE 754 Float32 LE sample into signed 16-bit little-endian PCM matching
+///   `LiveTranslateAudioDecoder.buffer` (`Int16 / 32768.0` symmetry, `NaN -> 0`, clamped to `[-1.0, 1.0]`).
+struct VolcAstFloat32PCMDecoder {
+    enum ConsumeResult: Equatable {
+        case pcm(Data)
+        case invalidFormat
+    }
+
+    private static let oggMagic: [UInt8] = [0x4F, 0x67, 0x67, 0x53] // "OggS"
+
+    private var tail = Data()
+    private var headerChecked = false
+    private var invalidFormat = false
+
+    var hasIncompleteBytes: Bool { !tail.isEmpty }
+
+    mutating func reset() {
+        tail.removeAll(keepingCapacity: false)
+        headerChecked = false
+        invalidFormat = false
+    }
+
+    /// Consumes a raw `TTS_RESPONSE` payload chunk and returns any complete 16-bit LE PCM samples.
+    mutating func consume(_ raw: Data) -> ConsumeResult {
+        if invalidFormat { return .invalidFormat }
+        guard !raw.isEmpty else { return .pcm(Data()) }
+
+        let combined: Data
+        if tail.isEmpty {
+            combined = raw
+        } else {
+            var merged = Data(capacity: tail.count + raw.count)
+            merged.append(tail)
+            merged.append(raw)
+            tail.removeAll(keepingCapacity: true)
+            combined = merged
+        }
+
+        if !headerChecked {
+            if combined.count < 4 {
+                tail = combined
+                return .pcm(Data())
+            }
+            headerChecked = true
+            let isOgg = combined.withUnsafeBytes { ptr in
+                ptr[0] == Self.oggMagic[0]
+                    && ptr[1] == Self.oggMagic[1]
+                    && ptr[2] == Self.oggMagic[2]
+                    && ptr[3] == Self.oggMagic[3]
+            }
+            if isOgg {
+                invalidFormat = true
+                tail.removeAll(keepingCapacity: false)
+                return .invalidFormat
+            }
+        }
+
+        let completeBytes = (combined.count / 4) * 4
+        if completeBytes < combined.count {
+            tail = Data(combined.suffix(combined.count - completeBytes))
+        }
+        guard completeBytes > 0 else { return .pcm(Data()) }
+
+        return .pcm(Self.convertAlignedFloat32LEToInt16LE(combined, byteCount: completeBytes))
+    }
+
+    /// Finalizes the turn and clears any leftover bytes. Returns `true` if 1..3 incomplete trailing bytes remained.
+    mutating func finish() -> Bool {
+        let incomplete = !tail.isEmpty
+        tail.removeAll(keepingCapacity: false)
+        return incomplete
+    }
+
+    /// Converts a single IEEE 754 Float32 sample (`[-1.0, 1.0]`) to signed 16-bit PCM.
+    /// `NaN -> 0`; values outside `[-1.0, 1.0]` (including `±Inf`) clamp to `[-32768, 32767]`.
+    static func floatToInt16(_ sample: Float) -> Int16 {
+        guard !sample.isNaN else { return 0 }
+        let clamped = min(max(Double(sample), -1.0), 1.0)
+        let scaled = (clamped * 32_768.0).rounded(.toNearestOrEven)
+        let bounded = min(max(scaled, Double(Int16.min)), Double(Int16.max))
+        return Int16(bounded)
+    }
+
+    /// Converts `byteCount` bytes (multiple of 4) of Float32 LE PCM to Int16 LE PCM.
+    static func convertAlignedFloat32LEToInt16LE(_ data: Data, byteCount: Int? = nil) -> Data {
+        let count = byteCount ?? ((data.count / 4) * 4)
+        let sampleCount = count / 4
+        guard sampleCount > 0 else { return Data() }
+        var out = Data(count: sampleCount * 2)
+        data.withUnsafeBytes { src in
+            out.withUnsafeMutableBytes { dst in
+                for i in 0..<sampleCount {
+                    let s = i * 4
+                    let bits = UInt32(src[s])
+                        | (UInt32(src[s + 1]) << 8)
+                        | (UInt32(src[s + 2]) << 16)
+                        | (UInt32(src[s + 3]) << 24)
+                    let int16 = floatToInt16(Float(bitPattern: bits))
+                    let u = UInt16(bitPattern: int16)
+                    let d = i * 2
+                    dst[d] = UInt8(u & 0xFF)
+                    dst[d + 1] = UInt8(u >> 8)
+                }
+            }
+        }
+        return out
+    }
+}
+
 /// Maps Seed-LiveInterpret 2.0 subtitle and TTS Protobuf events into the provider-neutral LiveTranslationSession API.
 final class SeedLiveInterpretSession: LiveTranslationSession {
     var onReady: (() -> Void)?
@@ -343,13 +461,13 @@ final class SeedLiveInterpretSession: LiveTranslationSession {
         var translationDone = false
         var audioDone = false
         var audioBytes = Data()
+        var audioDecoder = VolcAstFloat32PCMDecoder()
         var audioRejected = false
         var audioReleased = false
         var replayEmitted = false
     }
 
     private static let maxPendingAudioBytes = 24_000 * 2 * 30
-    private static let oggMagic = Data([0x4F, 0x67, 0x67, 0x53]) // "OggS"
 
     private let client: SeedLiveInterpretClient
     private var active = false
@@ -366,8 +484,11 @@ final class SeedLiveInterpretSession: LiveTranslationSession {
     private var nextTranslationTurn = 0
     private var nextTTSTurn = 0
     private var previousUpdates: [String: LiveTranslationUpdate] = [:]
-    private var audioTails: [Int: UInt8] = [:]
     private var pendingPlaybackBytes = 0
+
+    private var hasIncompleteAudioTail: Bool {
+        order.contains { turns[$0]?.audioDecoder.hasIncompleteBytes == true }
+    }
 
     init(client: SeedLiveInterpretClient = SeedLiveInterpretClient()) {
         self.client = client
@@ -388,7 +509,6 @@ final class SeedLiveInterpretSession: LiveTranslationSession {
         nextTranslationTurn = 0
         nextTTSTurn = 0
         previousUpdates.removeAll()
-        audioTails.removeAll()
         pendingPlaybackBytes = 0
 
         client.onSlowService = { [weak self] slow in self?.onEvent?(.slowService(slow)) }
@@ -408,7 +528,7 @@ final class SeedLiveInterpretSession: LiveTranslationSession {
             self.releaseReadyAudio()
             self.emitReadyReplays()
             var error = message
-            if error == nil, !self.audioTails.isEmpty {
+            if error == nil, !self.playbackFailed, self.hasIncompleteAudioTail {
                 error = "末段译音数据不完整，已有字幕已保留"
             }
             if error == nil, self.pendingPlaybackBytes > 0 {
@@ -428,12 +548,22 @@ final class SeedLiveInterpretSession: LiveTranslationSession {
 
     func append(_ pcm: Data) -> Bool { client.append(pcm) }
     func finish() { client.finish() }
-    func cancel() { active = false; client.cancel() }
+    func cancel() {
+        active = false
+        pendingPlaybackBytes = 0
+        turns.removeAll()
+        order.removeAll()
+        client.cancel()
+    }
     func stopAutomaticPlayback() {
         playbackFailed = true
         pendingPlaybackBytes = 0
         for index in order {
             turns[index]?.audioBytes.removeAll()
+            turns[index]?.audioDecoder.reset()
+            if turns[index]?.audioDone == false {
+                turns[index]?.audioRejected = true
+            }
         }
     }
 
@@ -587,56 +717,63 @@ final class SeedLiveInterpretSession: LiveTranslationSession {
     }
 
     private func consumeAudioChunk(_ raw: Data, turn: Int) {
-        if raw.starts(with: Self.oggMagic) {
+        guard var state = turns[turn] else { return }
+        let decoded = state.audioDecoder.consume(raw)
+        turns[turn] = state
+
+        switch decoded {
+        case .invalidFormat:
             turns[turn]?.audioRejected = true
+            turns[turn]?.audioBytes.removeAll()
             if !playbackFailed {
                 playbackFailed = true
+                pendingPlaybackBytes = 0
                 onEvent?(.playbackWarning("服务端返回了不支持的压缩译音格式，已停止播放；字幕继续更新"))
             }
             return
-        }
-        var aligned = Data()
-        if let tail = audioTails.removeValue(forKey: turn) { aligned.append(tail) }
-        aligned.append(raw)
-        if aligned.count % 2 == 1 {
-            audioTails[turn] = aligned.removeLast()
-        }
-        guard !aligned.isEmpty else { return }
+        case .pcm(let pcm):
+            guard !pcm.isEmpty else { return }
 
-        if turns[turn]?.audioRejected == false {
-            let currentSize = turns[turn]?.audioBytes.count ?? 0
-            if currentSize + aligned.count > Self.maxPendingAudioBytes {
-                turns[turn]?.audioRejected = true
-                turns[turn]?.audioBytes.removeAll()
-            } else {
-                turns[turn]?.audioBytes.append(aligned)
+            if turns[turn]?.audioRejected == false {
+                let currentSize = turns[turn]?.audioBytes.count ?? 0
+                if currentSize + pcm.count > Self.maxPendingAudioBytes {
+                    turns[turn]?.audioRejected = true
+                    turns[turn]?.audioBytes.removeAll()
+                } else {
+                    turns[turn]?.audioBytes.append(pcm)
+                }
             }
-        }
 
-        guard !playbackFailed else { return }
-        if playbackTiming == .streaming {
-            turns[turn]?.audioReleased = true
-            onEvent?(.audio(aligned))
-        } else {
-            if pendingPlaybackBytes + aligned.count > Self.maxPendingAudioBytes {
-                playbackFailed = true
-                pendingPlaybackBytes = 0
-                onEvent?(.playbackWarning("等待定稿的译音超过 30 秒，已停止本次播放；字幕继续更新"))
+            guard !playbackFailed else { return }
+            if playbackTiming == .streaming {
+                turns[turn]?.audioReleased = true
+                onEvent?(.audio(pcm))
             } else {
-                pendingPlaybackBytes += aligned.count
-                onEvent?(.audioPending)
+                if pendingPlaybackBytes + pcm.count > Self.maxPendingAudioBytes {
+                    playbackFailed = true
+                    pendingPlaybackBytes = 0
+                    onEvent?(.playbackWarning("等待定稿的译音超过 30 秒，已停止本次播放；字幕继续更新"))
+                } else {
+                    pendingPlaybackBytes += pcm.count
+                    onEvent?(.audioPending)
+                }
             }
         }
     }
 
     private func finishTTSTurn(_ turn: Int) {
-        turns[turn]?.audioDone = true
-        if audioTails.removeValue(forKey: turn) != nil {
-            turns[turn]?.audioRejected = true
-            if !playbackFailed {
-                playbackFailed = true
-                onEvent?(.playbackWarning("译音数据不完整，已停止播放"))
-            }
+        guard var state = turns[turn] else { return }
+        state.audioDone = true
+        let hadIncompleteTail = state.audioDecoder.finish()
+        if hadIncompleteTail {
+            state.audioRejected = true
+            state.audioBytes.removeAll()
+        }
+        turns[turn] = state
+        if hadIncompleteTail, !playbackFailed {
+            playbackFailed = true
+            pendingPlaybackBytes = 0
+            onEvent?(.playbackWarning("译音数据不完整，已停止播放"))
         }
     }
 
@@ -651,6 +788,13 @@ final class SeedLiveInterpretSession: LiveTranslationSession {
         }
         if let turn = activeTTSTurn {
             turns[turn]?.audioDone = true
+            if turns[turn]?.audioDecoder.hasIncompleteBytes == true {
+                if playbackTiming == .afterFinal, turns[turn]?.audioReleased == false {
+                    pendingPlaybackBytes = max(0, pendingPlaybackBytes - (turns[turn]?.audioBytes.count ?? 0))
+                }
+                turns[turn]?.audioRejected = true
+                turns[turn]?.audioBytes.removeAll()
+            }
             activeTTSTurn = nil
         }
     }
@@ -659,7 +803,7 @@ final class SeedLiveInterpretSession: LiveTranslationSession {
         guard audioEnabled, !playbackFailed, playbackTiming == .afterFinal else { return }
         for index in order {
             guard var state = turns[index] else { continue }
-            if state.audioReleased { continue }
+            if state.audioReleased || state.audioRejected { continue }
             guard state.sourceDone else { break }
             guard state.translationDone else { break }
             if !state.audioDone && !state.audioBytes.isEmpty { break }

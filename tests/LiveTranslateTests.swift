@@ -1327,6 +1327,83 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         try check(VolcAstSubtitleMerger.append(existing: "a ", incoming: "and") == "a and", "short article prefix preserved")
         try check(VolcAstSubtitleMerger.append(existing: "你好", incoming: "，世界") == "你好，世界", "Chinese incremental delta preserved")
 
+        // 1b. Float32 LE -> Int16 LE decoder unit tests (issue #69).
+        func packFloat32LE(_ values: [Float]) -> Data {
+            var data = Data(capacity: values.count * 4)
+            for v in values {
+                var bits = v.bitPattern.littleEndian
+                withUnsafeBytes(of: &bits) { data.append(contentsOf: $0) }
+            }
+            return data
+        }
+        func packInt16LE(_ values: [Int16]) -> Data {
+            var data = Data(capacity: values.count * 2)
+            for v in values {
+                var le = v.littleEndian
+                withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+            }
+            return data
+        }
+        do {
+            // Exact waveform precision, clamping, ±Inf and NaN handling.
+            let samples: [Float] = [-1.0, -0.5, 0.0, -0.0, 0.5, 1.0, 0.25, 1.5, -1.5, .infinity, -.infinity, .nan]
+            let expectedInt16: [Int16] = [-32768, -16384, 0, 0, 16384, 32767, 8192, 32767, -32768, 32767, -32768, 0]
+            for (sample, expected) in zip(samples, expectedInt16) {
+                try check(VolcAstFloat32PCMDecoder.floatToInt16(sample) == expected, "floatToInt16(\(sample)) == \(expected)")
+            }
+            let rawF32 = packFloat32LE(samples)
+            let expectedPCM16 = packInt16LE(expectedInt16)
+            var unsplit = VolcAstFloat32PCMDecoder()
+            try check(unsplit.consume(rawF32) == .pcm(expectedPCM16), "unsplit Float32 LE -> Int16 LE exact bytes")
+            try check(!unsplit.hasIncompleteBytes && !unsplit.finish(), "aligned stream finishes cleanly")
+
+            // Exact round-trip symmetry with LiveTranslateAudioDecoder.buffer (Int16 / 32768.0).
+            let playbackBuf = try LiveTranslateAudioDecoder.buffer(packInt16LE([-32768, -16384, 0, 16384, 32767, 8192]))
+            let ch = playbackBuf.floatChannelData![0]
+            try check(ch[0] == -1.0 && ch[1] == -0.5 && ch[2] == 0.0 && ch[3] == 0.5 && ch[5] == 0.25
+                      && abs(ch[4] - Float(32767) / 32768.0) < 1e-6, "playback buffer reproduces expected waveform")
+
+            // Arbitrary 1-, 2-, and 3-byte non-4-byte chunk splits produce identical output.
+            var splitDecoder = VolcAstFloat32PCMDecoder()
+            var reassembled = Data()
+            let splitPoints = [0, 1, 3, 6, 7, 13, 18, 25, 31, rawF32.count]
+            for (a, b) in zip(splitPoints, splitPoints.dropFirst()) {
+                guard case .pcm(let chunk) = splitDecoder.consume(Data(rawF32[a..<b])) else {
+                    throw LiveTestError(message: "split chunk unexpectedly failed format check")
+                }
+                reassembled.append(chunk)
+            }
+            try check(reassembled == expectedPCM16, "1/2/3-byte split Float32 stream matches unsplit Int16 output byte-for-byte")
+            try check(!splitDecoder.hasIncompleteBytes && !splitDecoder.finish(), "split aligned stream leaves no tail")
+
+            // 1, 2, or 3 incomplete trailing bytes trigger incomplete-turn detection.
+            for extra in 1...3 {
+                var truncDecoder = VolcAstFloat32PCMDecoder()
+                var truncated = packFloat32LE([0.5, -0.5])
+                truncated.append(contentsOf: [UInt8](repeating: 0xAA, count: extra))
+                try check(truncDecoder.consume(truncated) == .pcm(packInt16LE([16384, -16384])), "complete prefix decoded before tail (\(extra))")
+                try check(truncDecoder.hasIncompleteBytes && truncDecoder.finish(), "incomplete \(extra)-byte tail detected at finish")
+                try check(!truncDecoder.hasIncompleteBytes && !truncDecoder.finish(), "tail cleared after finish")
+            }
+
+            // OggS detection: full header, split header, and no false positive mid-stream.
+            var oggFull = VolcAstFloat32PCMDecoder()
+            try check(oggFull.consume(Data("OggS\u{00}\u{02}".utf8)) == .invalidFormat && !oggFull.hasIncompleteBytes && !oggFull.finish(), "full OggS rejected")
+            var oggSplit = VolcAstFloat32PCMDecoder()
+            try check(oggSplit.consume(Data("Og".utf8)) == .pcm(Data()), "partial OggS header waits for 4 bytes")
+            try check(oggSplit.consume(Data("gS\u{00}\u{02}".utf8)) == .invalidFormat && !oggSplit.hasIncompleteBytes && !oggSplit.finish(), "split OggS rejected cleanly")
+            var midStream = VolcAstFloat32PCMDecoder()
+            try check(midStream.consume(packFloat32LE([0.0])) == .pcm(packInt16LE([0])), "valid PCM header accepted")
+            try check(midStream.consume(Data("OggS".utf8)) == .pcm(packInt16LE([32767])), "mid-stream OggS bytes do not false-positive")
+
+            // StartSession target_audio omits bits (default 0 -> 24 kHz Float32 LE per AST 2.0 spec) and keeps denoise=false.
+            var s2sCfg = LiveTranslateConfiguration(enabled: true, language: "zh", audioOutput: true)
+            s2sCfg.catalog.use(.seedLiveInterpret())
+            let startReq = SeedLiveInterpretClient.buildStartSessionRequest(sessionID: "sid-1", connectionID: "cid-1", configuration: s2sCfg)
+            try check(startReq.targetAudio == VolcAstAudio(format: "pcm", rate: 24_000, bits: 0, channel: 1), "target_audio omits bits at 24 kHz pcm")
+            try check(startReq.denoise == false, "denoise remains false")
+        }
+
         // 2. Profile protocol switching, validation, URL formatting and backward-compatible JSON.
         var switched = LiveServiceProfile().switchingProtocol(to: LiveServiceProfile.volcAstProtocolID)
         try check(switched.isVolcAst && switched.version == "2.0", "switched to volc-ast 2.0")
@@ -1394,6 +1471,9 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         }
 
         // 4. S2T and S2S (streaming + afterFinal playback + replay clip + explicit source_language).
+        let expectedMockUnit = packInt16LE([-32768, -16384, 0, 16384, 32767, 8192])
+        var expectedMockPCM16 = Data(capacity: 4800)
+        for _ in 0..<400 { expectedMockPCM16.append(expectedMockUnit) }
         for (audioOutput, timing, path, srcLang) in [
             (false, LiveTranslatePlaybackTiming.streaming, "/source-check/zhen", "zhen"),
             (true, LiveTranslatePlaybackTiming.streaming, "/ok", ""),
@@ -1405,14 +1485,14 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             var ready = false, ended = false
             var endError: String?
             var updates: [LiveTranslationUpdate] = []
-            var audioBytes = 0
-            var replayBytes = 0
+            var audioPCM = Data()
+            var replayPCM = Data()
             session.onReady = { ready = true }
             session.onEvent = { ev in
                 switch ev {
                 case .update(let u): updates.append(u)
-                case .audio(let pcm): audioBytes += pcm.count
-                case .replayClip(_, let pcm): replayBytes += pcm.count
+                case .audio(let pcm): audioPCM.append(pcm)
+                case .replayClip(_, let pcm): replayPCM.append(pcm)
                 default: break
                 }
             }
@@ -1423,7 +1503,7 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             try check(session.append(Data(repeating: 1, count: 640)), "audio chunk accepted")
             try await waitFor { updates.contains { $0.source == "Hello world" && $0.translation == "你好，世界" } }
             if audioOutput && timing == .afterFinal {
-                try check(audioBytes == 0, "afterFinal waits until subtitles finalize before releasing audio")
+                try check(audioPCM.isEmpty, "afterFinal waits until subtitles finalize before releasing audio")
             }
             session.finish()
             try await waitFor { ended }
@@ -1432,8 +1512,8 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             try check(last.source == "Hello world." && last.sourceDone, "final source text")
             try check(last.translation == "你好，世界🌏。" && last.translationDone, "final translation text")
             try check(last.startSample == 1200 * 16, "start_time mapped to samples")
-            try check(audioBytes == (audioOutput ? 4800 : 0), "24kHz PCM audio reassembled across odd byte split")
-            try check(replayBytes == (audioOutput ? 4800 : 0), "replay clip cached on completion")
+            try check(audioPCM == (audioOutput ? expectedMockPCM16 : Data()), "24kHz Float32 audio reassembled across 1/2/3-byte splits and converted byte-for-byte to Int16")
+            try check(replayPCM == (audioOutput ? expectedMockPCM16 : Data()), "replay clip matches converted Int16 PCM byte-for-byte")
         }
 
         // 5b. Repeated words, short prefixes, and authoritative End replacement over wire.
@@ -1457,27 +1537,142 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             try check(last.translation == "你好，世界！" && last.translationDone, "non-empty End replaces provisional Chinese text cleanly")
         }
 
-        // 5. Defensive OggS audio warning keeps subtitles running.
-        do {
+        // 5. Defensive OggS audio warning (both full and split opening header) keeps subtitles running.
+        for route in ["/ogg-audio", "/ogg-audio-split"] {
             var cfg = LiveTranslateConfiguration(enabled: true, language: "zh", audioOutput: true, playbackTiming: .streaming)
-            cfg.catalog.use(.seedLiveInterpret(id: "v-ogg", endpoint: volcBase + "/ogg-audio"))
+            cfg.catalog.use(.seedLiveInterpret(id: "v-ogg", endpoint: volcBase + route))
             let session = SeedLiveInterpretSession(client: SeedLiveInterpretClient(allowLocalhost: true))
             var ready = false, ended = false
+            var endError: String?
             var warning: String?
+            var audioBytes = 0
+            var replayBytes = 0
             var finalText = ""
             session.onReady = { ready = true }
             session.onEvent = { ev in
-                if case .playbackWarning(let msg) = ev { warning = msg }
-                if case .update(let u) = ev, u.translationDone { finalText = u.translation }
+                switch ev {
+                case .playbackWarning(let msg): warning = msg
+                case .audio(let pcm): audioBytes += pcm.count
+                case .replayClip(_, let pcm): replayBytes += pcm.count
+                case .update(let u) where u.translationDone: finalText = u.translation
+                default: break
+                }
             }
-            session.onEnd = { _ in ended = true }
+            session.onEnd = { endError = $0; ended = true }
             try session.start(configuration: cfg, key: "mock-volc-key", sessionID: "s-ogg")
             try await waitFor { ready || ended }
             _ = session.append(Data(repeating: 1, count: 640))
             try await waitFor { warning != nil }
             session.finish()
             try await waitFor { ended }
-            try check(warning?.contains("译音格式") == true && finalText == "你好，世界🌏。", "OggS triggers playback warning while subtitles finish")
+            try check(endError == nil && warning?.contains("译音格式") == true && audioBytes == 0 && replayBytes == 0 && finalText == "你好，世界🌏。",
+                      "OggS triggers playback warning while subtitles finish: \(route)")
+        }
+
+        // 5c. Incomplete 1/2/3-byte Float32 tails trigger incomplete warning without caching corrupt replay clips, while subtitles continue.
+        for (route, timing) in [
+            ("/incomplete-audio-1", LiveTranslatePlaybackTiming.streaming),
+            ("/incomplete-audio-2", LiveTranslatePlaybackTiming.afterFinal),
+            ("/incomplete-audio-3", LiveTranslatePlaybackTiming.streaming),
+            ("/incomplete-audio-next-turn", LiveTranslatePlaybackTiming.streaming),
+        ] {
+            var cfg = LiveTranslateConfiguration(enabled: true, language: "zh", audioOutput: true, playbackTiming: timing)
+            cfg.catalog.use(.seedLiveInterpret(id: "v-inc", endpoint: volcBase + route))
+            let session = SeedLiveInterpretSession(client: SeedLiveInterpretClient(allowLocalhost: true))
+            var ready = false, ended = false
+            var endError: String?
+            var warning: String?
+            var audioBytes = 0
+            var replayBytes = 0
+            var finalText = ""
+            session.onReady = { ready = true }
+            session.onEvent = { ev in
+                switch ev {
+                case .playbackWarning(let msg): warning = msg
+                case .audio(let pcm): audioBytes += pcm.count
+                case .replayClip(_, let pcm): replayBytes += pcm.count
+                case .update(let u) where u.translationDone: finalText = u.translation
+                default: break
+                }
+            }
+            session.onEnd = { endError = $0; ended = true }
+            try session.start(configuration: cfg, key: "mock-volc-key", sessionID: "s-inc")
+            try await waitFor { ready || ended }
+            _ = session.append(Data(repeating: 1, count: 640))
+            try await waitFor { warning != nil }
+            session.finish()
+            try await waitFor { ended }
+            try check(endError == nil && warning == "译音数据不完整，已停止播放", "incomplete tail warns cleanly: \(route)")
+            try check(replayBytes == 0 && finalText == "你好，世界🌏。", "no corrupt replay clip cached and subtitles finish: \(route)")
+            if timing == .afterFinal {
+                try check(audioBytes == 0, "afterFinal skips playing incomplete turn: \(route)")
+            } else {
+                try check(audioBytes == 12, "streaming emits only complete Int16 prefix before tail error: \(route)")
+            }
+        }
+
+        // 5d. Clean session end with unclosed TTS turn carrying leftover bytes reports incomplete tail error while keeping subtitles.
+        do {
+            var cfg = LiveTranslateConfiguration(enabled: true, language: "zh", audioOutput: true, playbackTiming: .afterFinal)
+            cfg.catalog.use(.seedLiveInterpret(id: "v-inc-end", endpoint: volcBase + "/incomplete-audio-no-end"))
+            let session = SeedLiveInterpretSession(client: SeedLiveInterpretClient(allowLocalhost: true))
+            var ready = false, ended = false, gotProvisional = false
+            var endError: String?
+            var audioBytes = 0
+            var replayBytes = 0
+            var finalText = ""
+            session.onReady = { ready = true }
+            session.onEvent = { ev in
+                switch ev {
+                case .audio(let pcm): audioBytes += pcm.count
+                case .replayClip(_, let pcm): replayBytes += pcm.count
+                case .update(let u):
+                    if u.translation == "你好，世界" { gotProvisional = true }
+                    if u.translationDone { finalText = u.translation }
+                default: break
+                }
+            }
+            session.onEnd = { endError = $0; ended = true }
+            try session.start(configuration: cfg, key: "mock-volc-key", sessionID: "s-inc-end")
+            try await waitFor { ready || ended }
+            _ = session.append(Data(repeating: 1, count: 640))
+            try await waitFor { gotProvisional || ended }
+            session.finish()
+            try await waitFor { ended }
+            try check(endError == "末段译音数据不完整，已有字幕已保留", "clean end surfaces incomplete trailing audio error")
+            try check(audioBytes == 0 && replayBytes == 0 && finalText == "你好，世界🌏。", "incomplete unclosed turn not played or replayed")
+        }
+
+        // 5e. stopAutomaticPlayback clears stale audio/tail buffers so clean session end succeeds without spurious audio errors.
+        do {
+            var cfg = LiveTranslateConfiguration(enabled: true, language: "zh", audioOutput: true, playbackTiming: .afterFinal)
+            cfg.catalog.use(.seedLiveInterpret(id: "v-stop-play", endpoint: volcBase + "/incomplete-audio-no-end"))
+            let session = SeedLiveInterpretSession(client: SeedLiveInterpretClient(allowLocalhost: true))
+            var ready = false, ended = false, gotAudioPending = false
+            var endError: String?
+            var audioBytes = 0
+            var replayBytes = 0
+            var finalText = ""
+            session.onReady = { ready = true }
+            session.onEvent = { ev in
+                switch ev {
+                case .audioPending: gotAudioPending = true
+                case .audio(let pcm): audioBytes += pcm.count
+                case .replayClip(_, let pcm): replayBytes += pcm.count
+                case .update(let u) where u.translationDone: finalText = u.translation
+                default: break
+                }
+            }
+            session.onEnd = { endError = $0; ended = true }
+            try session.start(configuration: cfg, key: "mock-volc-key", sessionID: "s-stop-play")
+            try await waitFor { ready || ended }
+            _ = session.append(Data(repeating: 1, count: 640))
+            try await waitFor { gotAudioPending || ended }
+            session.stopAutomaticPlayback()
+            session.finish()
+            try await waitFor { ended }
+            try check(endError == nil && audioBytes == 0 && replayBytes == 0 && finalText == "你好，世界🌏。",
+                      "stopAutomaticPlayback clears pending audio and decoder tails cleanly")
         }
 
         // 6. Failure paths & credential non-leakage.
