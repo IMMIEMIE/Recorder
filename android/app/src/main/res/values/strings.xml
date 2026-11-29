@@ -128,11 +128,7 @@
     <string name="headphones_brief">Wear headphones to avoid recording the translation. Audio output may incur additional charges.</string>
     <string name="history_brief">Only finalized text is saved. With history off, new sessions last until you quit. Existing sessions remain available.</string>
     <string name="privacy_brief">Live translation sends microphone audio to your chosen service. Connection tests do not capture audio. Keys are encrypted per address. Audio and interim text are never saved.</string>
-    <string name="new_profile_name">New Profile</string>
-    <string name="new_profile">Create Profile</string>
-    <string name="profile_name">Profile name</string>
     <string name="model_id">Model ID</string>
-    <string name="profile_advanced">Segmentation and Input Audio</string>
     <string name="quiet_detection">Silence Detection</string>
     <string name="speaker_detection">Speaker Detection</string>
     <string name="pcm_input">Input audio · PCM16 · 16 kHz · Mono</string>
@@ -143,8 +139,6 @@
     <string name="volume_format">Volume · %1$d%%</string>
     <string name="export_summary">%1$s · Finalized text only</string>
     <string name="test_failure">Connection failed · %1$s</string>
-    <string name="profile_title">Service profile · %1$s</string>
-    <string name="protocol_detail">Protocol · %1$s · %2$s</string>
     <string name="detection_mode">Segmentation · %1$s</string>
     <string name="quiet_threshold">Silence threshold · %1$.2f</string>
     <string name="quiet_duration">Silence duration · %1$d ms</string>
@@ -199,7 +193,6 @@
     <string name="welcome_privacy_mic">Audio is sent only while translating and is never saved on this device.</string>
     <string name="clear_all_action">Clear</string>
     <string name="version_footer">Shengjian · Audio and interim text are never saved</string>
-    <string name="profile_new_short">New</string>
     <string name="default_target_language">Default target language</string>
     <string name="side_label">Side %1$s · %2$s</string>
     <string name="target_pill">To %1$s</string>
@@ -326,15 +319,20 @@
     <string name="err_system_audio_projection_stopped">System audio projection was stopped; recording stopped. Existing text has been kept.</string>
     <string name="notice_system_audio_silent">No system audio detected: some protected content (such as DRM media, calls, or apps that disallow capture) cannot be captured.</string>
     <string name="notice_mixed_mode_headphones">No headphones detected in mixed mode: headphones are recommended to reduce speaker echo entering the microphone.</string>
-    <string name="protocol_qwen_38">Qwen LiveTranslate 3.8</string>
-    <string name="protocol_volc_ast_20">Seed-LiveInterpret 2.0 (volc-ast)</string>
     <string name="resource_id">Resource ID</string>
     <string name="source_language_label">Source language · %1$s ▾</string>
     <string name="source_language_auto">Auto</string>
     <string name="source_language_zhen">Chinese-English (zhen)</string>
-    <string name="profile_advanced_volc">Auth and Input Audio</string>
     <string name="app_key_optional">App Key (optional)</string>
     <string name="app_key_hint">Leave blank to use single X-Api-Key auth. Fill App Key only for legacy dual-credential auth (X-Api-App-Key + X-Api-Access-Key).</string>
     <string name="err_invalid_source_language">Choose a supported source language.</string>
     <string name="err_invalid_app_key_format">Invalid App Key format. Please re-enter it.</string>
+    <string name="service_subtitle_qwen">CN Direct · Real-time</string>
+    <string name="service_subtitle_gemini">Global · Native Audio</string>
+    <string name="service_subtitle_volc">ByteDance · Voice Clone</string>
+    <string name="key_configured_short">Key saved</string>
+    <string name="service_advanced">Advanced settings</string>
+    <string name="endpoint_custom_hint">Supports custom regional endpoints (e.g. Alibaba Cloud WorkspaceId, Vertex AI, or BytePlus).</string>
+    <string name="reset_to_default">Reset to defaults</string>
+    <string name="service_reset_done">Default service parameters restored.</string>
 </resources>

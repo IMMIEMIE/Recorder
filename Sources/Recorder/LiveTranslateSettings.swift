@@ -51,7 +51,6 @@ struct LiveTranslateSettingsView: View {
                     }
                 } else {
                     LiveServiceProfileEditor(model: model)
-                    LabeledContent("专用 API Key") { SecureField("留空保留此地址已保存的密钥", text: $model.liveKeyInput) }
                 }
                 Picker("目标语言", selection: $model.liveLanguage) {
                     ForEach(languages, id: \.0) { Text($0.1).tag($0.0) }
@@ -83,6 +82,9 @@ struct LiveTranslateSettingsView: View {
                     Button(local ? "测试本地会话" : "测试连接") { model.testLiveConnection() }
                         .disabled(model.inputBusy || (local && model.hyRuntimeState != "ready"))
                     if model.liveTesting { ProgressView().controlSize(.small) }
+                }
+                if !local {
+                    LiveServiceAdvancedSettings(model: model)
                 }
             }.disabled(model.liveSettingsBusy)
             if model.livePlaying { Button("停止本次译音播放") { model.stopLivePlayback() } }

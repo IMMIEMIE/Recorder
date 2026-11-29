@@ -397,8 +397,8 @@ class SeedLiveInterpretTests {
     @Test
     fun liveSwitchBetweenQwenAndSeedLiveInterpret() {
         val device = Device()
-        val qwen = LiveServiceProfile(id = "qwen-1", name = "Qwen", endpoint = "$qwenBase/ok")
-        val volc = LiveServiceProfile.seedLiveInterpret(id = "volc-1", name = "Seed 2.0", endpoint = "$volcBase/ok")
+        val qwen = LiveServiceProfile.qwenDefault().copy(endpoint = "$qwenBase/ok")
+        val volc = LiveServiceProfile.seedLiveInterpret(endpoint = "$volcBase/ok")
         val catalog = LiveServiceCatalog(qwen).using(volc).using(qwen)
         val qwenConfig = LiveTranslateConfig(catalog = catalog, language = "zh")
         val volcConfig = qwenConfig.copy(catalog = catalog.using(volc))
@@ -410,7 +410,7 @@ class SeedLiveInterpretTests {
 
         // Live switch to Seed-LiveInterpret 2.0
         device.post { assertTrue(device.session.switchProfile(volcConfig, "mock-volc-key")) }
-        device.waitFor("volc recording") { snap -> snap.state == SessionState.RECORDING && snap.rows.any { it.marker.contains("Seed 2.0") } }
+        device.waitFor("volc recording") { snap -> snap.state == SessionState.RECORDING && snap.rows.any { it.marker.contains("Seed-LiveInterpret 2.0") } }
         device.onChunk!!(ByteArray(640) { 1 })
         device.waitFor("volc text") { snap -> snap.rows.count { it.source.contains("Hello") } >= 2 }
         device.post { device.session.stop() }

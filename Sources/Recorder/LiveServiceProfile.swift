@@ -1,16 +1,23 @@
 import Foundation
 
 struct LiveServiceProfile: Codable, Equatable, Identifiable {
+    static let qwenDefaultID = "qwen-default"
+    static let qwenDisplayName = "Qwen LiveTranslate"
     static let qwenProtocolID = "qwen-livetranslate"
     static let qwenVersion = "3.8"
     static let qwenDefaultEndpoint = "wss://maas.qianwenaiapi.com/api-ws/v1/realtime"
     static let qwenDefaultModelID = "qwen3.8-livetranslate-flash-realtime"
 
+    static let geminiDefaultID = "gemini-default"
+    static let geminiDisplayName = "Gemini Live"
     static let geminiProtocolID = GeminiLiveProtocol.protocolID
     static let geminiVersion = GeminiLiveProtocol.version
     static let geminiDefaultEndpoint = GeminiLiveProtocol.defaultEndpoint
     static let geminiDefaultModelID = GeminiLiveProtocol.defaultModelID
+    static let legacyGeminiDefaultModelID = "models/gemini-2.5-flash-native-audio-preview-12-2025"
 
+    static let volcAstDefaultID = "volc-ast-default"
+    static let volcAstDisplayName = "Seed-LiveInterpret 2.0"
     static let volcAstProtocolID = "volc-ast"
     static let volcAstVersion = "2.0"
     static let volcAstDefaultEndpoint = "wss://openspeech.bytedance.com/api/v4/ast/v2/translate"
@@ -21,8 +28,8 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         ("zhen", "中英双语 (zhen)"),
     ] + LiveTranslateConfiguration.languages
 
-    var id = "qwen-default"
-    var name = "Qwen LiveTranslate"
+    var id = LiveServiceProfile.qwenDefaultID
+    var name = LiveServiceProfile.qwenDisplayName
     var endpoint = LiveServiceProfile.qwenDefaultEndpoint
     var modelID = LiveServiceProfile.qwenDefaultModelID
     var protocolID = LiveServiceProfile.qwenProtocolID
@@ -46,9 +53,38 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         return "Qwen LiveTranslate 3.8"
     }
 
+    /// Short localization key describing the built-in service's capability/region.
+    var serviceSubtitleKey: String {
+        if isGeminiLive { return "海外多语 · 原生同传" }
+        if isVolcAst { return "字节火山 · 音色复刻" }
+        return "国内直连 · 实时同传"
+    }
+
+    static func qwenDefault() -> LiveServiceProfile {
+        LiveServiceProfile(
+            id: qwenDefaultID,
+            name: qwenDisplayName,
+            endpoint: qwenDefaultEndpoint,
+            modelID: qwenDefaultModelID,
+            protocolID: qwenProtocolID,
+            version: qwenVersion
+        )
+    }
+
+    static func geminiDefault(modelID: String = geminiDefaultModelID) -> LiveServiceProfile {
+        LiveServiceProfile(
+            id: geminiDefaultID,
+            name: geminiDisplayName,
+            endpoint: geminiDefaultEndpoint,
+            modelID: modelID,
+            protocolID: geminiProtocolID,
+            version: geminiVersion
+        )
+    }
+
     static func seedLiveInterpret(
-        id: String = "volc-ast-default",
-        name: String = "Seed-LiveInterpret 2.0",
+        id: String = volcAstDefaultID,
+        name: String = volcAstDisplayName,
         endpoint: String = volcAstDefaultEndpoint,
         resourceID: String = volcAstDefaultResourceID,
         sourceLanguage: String = "",
@@ -66,6 +102,83 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         )
     }
 
+    static func builtInDefaults(geminiDefaultModel: String = geminiDefaultModelID) -> [LiveServiceProfile] {
+        [qwenDefault(), geminiDefault(modelID: geminiDefaultModel), seedLiveInterpret()]
+    }
+
+    static func builtInSlotID(for protocolID: String) -> String? {
+        switch protocolID {
+        case qwenProtocolID: return qwenDefaultID
+        case geminiProtocolID: return geminiDefaultID
+        case volcAstProtocolID: return volcAstDefaultID
+        default: return nil
+        }
+    }
+
+    static func builtInDisplayName(for protocolID: String) -> String? {
+        switch protocolID {
+        case qwenProtocolID: return qwenDisplayName
+        case geminiProtocolID: return geminiDisplayName
+        case volcAstProtocolID: return volcAstDisplayName
+        default: return nil
+        }
+    }
+
+    static func builtInDefault(
+        forProtocolID protocolID: String,
+        geminiDefaultModel: String = geminiDefaultModelID
+    ) -> LiveServiceProfile? {
+        switch protocolID {
+        case qwenProtocolID: return qwenDefault()
+        case geminiProtocolID: return geminiDefault(modelID: geminiDefaultModel)
+        case volcAstProtocolID: return seedLiveInterpret()
+        default: return nil
+        }
+    }
+
+    static func builtInDefault(
+        forSlotID slotID: String,
+        geminiDefaultModel: String = geminiDefaultModelID
+    ) -> LiveServiceProfile? {
+        switch slotID {
+        case qwenDefaultID: return qwenDefault()
+        case geminiDefaultID: return geminiDefault(modelID: geminiDefaultModel)
+        case volcAstDefaultID: return seedLiveInterpret()
+        default: return nil
+        }
+    }
+
+    /// Restores this built-in service's endpoint, model/resource ID, and protocol-specific
+    /// advanced parameters back to official defaults without affecting API keys or other slots.
+    func resetToDefault(geminiDefaultModel: String = Self.geminiDefaultModelID) -> LiveServiceProfile {
+        Self.builtInDefault(forProtocolID: protocolID, geminiDefaultModel: geminiDefaultModel)
+            ?? Self.builtInDefault(forSlotID: id, geminiDefaultModel: geminiDefaultModel)
+            ?? Self.qwenDefault()
+    }
+
+    func isCustomizedFromDefault(geminiDefaultModel: String = Self.geminiDefaultModelID) -> Bool {
+        guard let base = Self.builtInDefault(forProtocolID: protocolID, geminiDefaultModel: geminiDefaultModel) else {
+            return true
+        }
+        let endpointCustomized = endpoint.trimmingCharacters(in: .whitespacesAndNewlines) != base.endpoint
+        let trimmedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelMatchesDefault = trimmedModel == base.modelID
+            || (isGeminiLive && trimmedModel == Self.legacyGeminiDefaultModelID)
+        let modelCustomized = !modelMatchesDefault
+        if isVolcAst {
+            return endpointCustomized || modelCustomized
+                || !sourceLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !appKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if isGeminiLive {
+            return endpointCustomized || modelCustomized
+        }
+        return endpointCustomized || modelCustomized
+            || turnDetection != base.turnDetection
+            || threshold != base.threshold
+            || silenceMS != base.silenceMS
+    }
+
     func switchingProtocol(to targetProtocolID: String) -> LiveServiceProfile {
         guard targetProtocolID != protocolID else { return self }
         var next = self
@@ -79,25 +192,30 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
             targetVersion = Self.geminiVersion
             targetEndpoint = Self.geminiDefaultEndpoint
             targetModel = Self.geminiDefaultModelID
-            targetName = "Gemini Live"
+            targetName = Self.geminiDisplayName
         case Self.volcAstProtocolID:
             next.protocolID = Self.volcAstProtocolID
             targetVersion = Self.volcAstVersion
             targetEndpoint = Self.volcAstDefaultEndpoint
             targetModel = Self.volcAstDefaultResourceID
-            targetName = "Seed-LiveInterpret 2.0"
+            targetName = Self.volcAstDisplayName
         default:
             next.protocolID = Self.qwenProtocolID
             targetVersion = Self.qwenVersion
             targetEndpoint = Self.qwenDefaultEndpoint
             targetModel = Self.qwenDefaultModelID
-            targetName = "Qwen LiveTranslate"
+            targetName = Self.qwenDisplayName
         }
         next.version = targetVersion
 
         let knownEndpoints = [Self.qwenDefaultEndpoint, Self.geminiDefaultEndpoint, Self.volcAstDefaultEndpoint]
-        let knownModels = [Self.qwenDefaultModelID, Self.geminiDefaultModelID, Self.volcAstDefaultResourceID]
-        let knownNames = ["Qwen LiveTranslate", "Gemini Live", "Seed-LiveInterpret 2.0"]
+        let knownModels = [
+            Self.qwenDefaultModelID,
+            Self.geminiDefaultModelID,
+            Self.legacyGeminiDefaultModelID,
+            Self.volcAstDefaultResourceID,
+        ]
+        let knownNames = [Self.qwenDisplayName, Self.geminiDisplayName, Self.volcAstDisplayName]
 
         let trimmedEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedEndpoint.isEmpty || knownEndpoints.contains(trimmedEndpoint) {
@@ -168,8 +286,8 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
     }
 
     init(
-        id: String = "qwen-default",
-        name: String = "Qwen LiveTranslate",
+        id: String = LiveServiceProfile.qwenDefaultID,
+        name: String = LiveServiceProfile.qwenDisplayName,
         endpoint: String = LiveServiceProfile.qwenDefaultEndpoint,
         modelID: String = LiveServiceProfile.qwenDefaultModelID,
         protocolID: String = LiveServiceProfile.qwenProtocolID,
@@ -228,28 +346,116 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
     }
 }
 
+/// Fixed 3-slot built-in LiveTranslate service catalog: Qwen LiveTranslate, Gemini Live, Seed-LiveInterpret 2.0.
 struct LiveServiceCatalog: Codable, Equatable {
     private(set) var selectedID: String
     private(set) var profiles: [LiveServiceProfile]
-    init(_ profile: LiveServiceProfile = .init()) {
-        selectedID = profile.id
-        profiles = [profile]
+
+    private init(slots: [LiveServiceProfile], selectedID: String) {
+        self.profiles = slots
+        self.selectedID = selectedID
     }
-    var selected: LiveServiceProfile { profiles.first { $0.id == selectedID }! }
+
+    init(_ profile: LiveServiceProfile = .qwenDefault()) {
+        self.profiles = LiveServiceProfile.builtInDefaults()
+        self.selectedID = LiveServiceProfile.qwenDefaultID
+        use(profile)
+    }
+
+    var selected: LiveServiceProfile {
+        profiles.first { $0.id == selectedID } ?? profiles[0]
+    }
+
+    func profile(id: String) -> LiveServiceProfile? {
+        profiles.first { $0.id == id }
+    }
+
+    mutating func select(id: String) {
+        if profiles.contains(where: { $0.id == id }) {
+            selectedID = id
+        }
+    }
 
     mutating func use(_ profile: LiveServiceProfile) {
-        if let index = profiles.firstIndex(where: { $0.id == profile.id }) { profiles[index] = profile }
-        else { profiles.append(profile) }
+        if let slotID = LiveServiceProfile.builtInSlotID(for: profile.protocolID),
+           let index = profiles.firstIndex(where: { $0.id == slotID }) {
+            var normalized = profile
+            normalized.id = slotID
+            if let displayName = LiveServiceProfile.builtInDisplayName(for: profile.protocolID) {
+                normalized.name = displayName
+            }
+            profiles[index] = normalized
+            selectedID = slotID
+            return
+        }
+        // Preserve unsupported protocol values inside a fixed slot so validation rejects them.
+        let fallbackIndex = profiles.firstIndex(where: { $0.id == profile.id }) ?? 0
+        profiles[fallbackIndex] = profile
         selectedID = profile.id
     }
+
+    /// Resets a single built-in service slot (defaults to the active slot) back to official defaults
+    /// without altering the other slots or deleting API keys.
+    mutating func resetToDefault(
+        id: String? = nil,
+        geminiDefaultModel: String = LiveServiceProfile.geminiDefaultModelID
+    ) {
+        let targetID = id ?? selectedID
+        guard let index = profiles.firstIndex(where: { $0.id == targetID }) else { return }
+        profiles[index] = profiles[index].resetToDefault(geminiDefaultModel: geminiDefaultModel)
+    }
+
+    /// Losslessly migrates legacy multi-profile catalogs (v0.8.x / v0.9.0) into the fixed 3 built-in slots.
+    /// - Prioritizes the previously selected profile for its protocol slot.
+    /// - For other protocols, prefers the first valid customized profile, then first valid profile, then default.
+    /// - Upgrades Gemini's legacy default model ID only when it matches the exact old default constant.
+    static func migrate(
+        profiles rawProfiles: [LiveServiceProfile],
+        selectedID rawSelectedID: String,
+        currentGeminiDefaultModel: String = LiveServiceProfile.geminiDefaultModelID
+    ) -> LiveServiceCatalog {
+        let originalSelected = rawProfiles.first { $0.id == rawSelectedID }
+        let defaults = LiveServiceProfile.builtInDefaults(geminiDefaultModel: currentGeminiDefaultModel)
+
+        let migratedSlots: [LiveServiceProfile] = defaults.map { baseSlot in
+            let candidates = rawProfiles.filter { $0.protocolID == baseSlot.protocolID }
+            let chosen: LiveServiceProfile?
+            if let selected = originalSelected, selected.protocolID == baseSlot.protocolID {
+                chosen = selected
+            } else {
+                let validCandidates = candidates.filter { (try? $0.validate()) != nil }
+                chosen = validCandidates.first(where: {
+                    $0.isCustomizedFromDefault(geminiDefaultModel: currentGeminiDefaultModel)
+                }) ?? validCandidates.first
+            }
+
+            guard var winner = chosen else { return baseSlot }
+            winner.id = baseSlot.id
+            winner.name = baseSlot.name
+            if baseSlot.protocolID == LiveServiceProfile.geminiProtocolID,
+               winner.modelID == LiveServiceProfile.legacyGeminiDefaultModelID {
+                winner.modelID = currentGeminiDefaultModel
+            }
+            return winner
+        }
+
+        let mappedSelectedID = originalSelected
+            .flatMap { LiveServiceProfile.builtInSlotID(for: $0.protocolID) }
+            ?? LiveServiceProfile.qwenDefaultID
+
+        return LiveServiceCatalog(slots: migratedSlots, selectedID: mappedSelectedID)
+    }
+
     enum CodingKeys: String, CodingKey { case selectedID, profiles }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        selectedID = try c.decode(String.self, forKey: .selectedID)
-        profiles = try c.decode([LiveServiceProfile].self, forKey: .profiles)
-        let ids = Set(profiles.map(\.id))
-        guard ids.contains(selectedID), ids.count == profiles.count else {
+        let rawSelectedID = try c.decode(String.self, forKey: .selectedID)
+        let rawProfiles = try c.decode([LiveServiceProfile].self, forKey: .profiles)
+        let ids = Set(rawProfiles.map(\.id))
+        guard ids.contains(rawSelectedID), ids.count == rawProfiles.count else {
             throw DecodingError.dataCorruptedError(forKey: .selectedID, in: c, debugDescription: "Invalid profile selection")
         }
+        self = Self.migrate(profiles: rawProfiles, selectedID: rawSelectedID)
     }
 }
