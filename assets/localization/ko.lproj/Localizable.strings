@@ -589,12 +589,9 @@
 "资源 ID" = "리소스 ID";
 "源语言" = "원본 언어";
 "中英双语 (zhen)" = "중영 이중 언어 (zhen)";
-"App Key（选填）" = "App Key(선택 사항)";
-"留空使用新版单 API Key；旧版双凭证填 App Key" = "비워 두면 단일 X-Api-Key, 구버전은 App Key 입력";
 "请填写配置名称和有效的资源 ID" = "프로필 이름과 유효한 리소스 ID를 입력하세요";
 "请选择支持的源语言" = "지원되는 원본 언어를 선택하세요";
-"App Key 格式无效，请重新填写" = "App Key 형식이 잘못되었습니다. 다시 입력해 주세요";
-"LiveTranslate API Key 无效、资源未开通或无权访问，请核对密钥、App Key 及资源 ID" = "LiveTranslate API Key가 잘못되었거나 리소스가 활성화되지 않았거나 권한이 없습니다. 키, App Key 및 리소스 ID를 확인하세요";
+"LiveTranslate API Key 无效、资源未开通或无权访问，请核对密钥及资源 ID" = "LiveTranslate API Key가 잘못되었거나 리소스가 활성화되지 않았거나 권한이 없습니다. 키와 리소스 ID를 확인하세요";
 "LiveTranslate 服务处理失败，请检查资源权限和会话配置；已有文字已保留" = "LiveTranslate 처리에 실패했습니다. 리소스 권한과 세션 설정을 확인하세요. 기존 텍스트는 유지되었습니다";
 "服务端返回了不支持的压缩译音格式，已停止播放；字幕继续更新" = "서버가 지원되지 않는 압축 번역 오디오 형식을 반환했습니다. 재생은 중지되었으며 자막은 계속 업데이트됩니다";
 "国内直连 · 实时同传" = "중국 직결 · 실시간 통역";
@@ -608,7 +605,6 @@
 "可自定义地域专属端点（如阿里云 WorkspaceId、Vertex AI 或 BytePlus 地址）。" = "지역별 사용자 지정 엔드포인트(예: Alibaba Cloud WorkspaceId, Vertex AI, BytePlus)를 지원합니다.";
 "恢复默认" = "기본값 복원";
 "已恢复当前服务的默认参数" = "현재 서비스의 기본 매개변수를 복원했습니다";
-"默认仅填写专用 API Key（X-Api-Key）。如使用旧版火山语音双凭证，请在此填写 App Key 并在 API Key 栏填写 Access Key。" = "기본적으로는 전용 API Key(X-Api-Key)만 입력하세요. 구형 Volcengine 이중 인증을 사용하는 경우 여기에 App Key를, API Key 필드에 Access Key를 입력하세요.";
 
 /* Soniox low-latency service, service guide cards and AI setup prompts (#62) */
 "极速档 · 仅字幕" = "초저지연 · 자막 전용";
@@ -629,7 +625,7 @@
 "Soniox 实时转写翻译，定稿约 0.3 秒，支持 60+ 语种和句中混说；只返回字幕，不支持云端译音。" = "Soniox 실시간 전사·번역. 확정까지 약 0.3초, 60개 이상 언어와 문장 중 언어 전환을 지원합니다. 자막만 제공하며 클라우드 번역 음성은 없습니다.";
 "· 专用 API Key：千问AI平台（qianwenai.com）的 API Key；若改用阿里云百炼工作空间地址，则填写该工作空间所在地域的 API Key\n· 服务地址（高级设置）：默认值见上；也可换成 wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime 这类地域专属地址\n· 模型 ID（高级设置）：默认值见上\n· 断句方式、阈值、静音时长（高级设置）：一般保持默认" = "· 전용 API Key: Qwen AI 플랫폼(qianwenai.com)의 API Key. Alibaba Cloud Model Studio 워크스페이스 주소를 쓰는 경우 해당 워크스페이스 리전의 API Key\n· 서비스 주소(고급 설정): 기본값은 위와 같음. wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime 같은 리전 전용 주소도 가능\n· 모델 ID(고급 설정): 기본값은 위와 같음\n· 문장 분할 방식, 임계값, 무음 시간(고급 설정): 보통 기본값 유지";
 "· 专用 API Key：Google AI Studio 创建的 API Key（以 AIza 开头）；使用 Vertex AI 时填写 OAuth 访问令牌\n· 服务地址（高级设置）：AI Studio 保持默认；Vertex AI 需改为对应区域的 aiplatform.googleapis.com 地址\n· 模型 ID（高级设置）：默认为 Live Translate 专用同传模型；Vertex AI 填写 projects/…/models/… 完整路径" = "· 전용 API Key: Google AI Studio에서 만든 API Key(AIza로 시작). Vertex AI를 쓰는 경우 OAuth 액세스 토큰\n· 서비스 주소(고급 설정): AI Studio는 기본값 유지. Vertex AI는 해당 리전의 aiplatform.googleapis.com 주소로 변경\n· 모델 ID(고급 설정): 기본값은 Live Translate 동시통역 전용 모델. Vertex AI는 projects/…/models/… 전체 경로";
-"· 专用 API Key：在火山引擎豆包语音控制台开通「同声传译 2.0」后创建的 API Key（新版控制台，单个 Key）\n· 资源 ID（高级设置）：默认 volc.service_type.10053，需已开通该服务\n· App Key（选填，高级设置）：仅旧版控制台的双凭证需要；此时 API Key 一栏填写 Access Key\n· 源语言：可选自动、中英双语或指定语言" = "· 전용 API Key: Volcengine Doubao 음성 콘솔에서 '동시통역 2.0'을 활성화한 뒤 만든 API Key(새 콘솔, 단일 키)\n· 리소스 ID(고급 설정): 기본값 volc.service_type.10053, 서비스 활성화 필요\n· App Key(선택, 고급 설정): 구 콘솔의 이중 자격 증명에만 필요. 이때 API Key 칸에는 Access Key 입력\n· 원본 언어: 자동, 중영 이중 언어 또는 특정 언어";
+"· 专用 API Key：在火山引擎豆包语音控制台开通「同声传译 2.0」后创建的 API Key（新版控制台，单个 Key）\n· 资源 ID（高级设置）：默认 volc.service_type.10053，需已开通该服务\n· 源语言：可选自动、中英双语或指定语言" = "· 전용 API Key: Volcengine Doubao 음성 콘솔에서 '동시통역 2.0'을 활성화한 뒤 만든 API Key(새 콘솔, 단일 키)\n· 리소스 ID(고급 설정): 기본값 volc.service_type.10053, 서비스 활성화 필요\n· 원본 언어: 자동, 중영 이중 언어 또는 특정 언어";
 "· 专用 API Key：在 Soniox 控制台（console.soniox.com）创建的 API Key，需要实时语音转写权限\n· 服务地址（高级设置）：一般保持默认\n· 模型 ID（高级设置）：实时模型，默认值见上；官方发布新版本后可在此更新\n· 播放译音：Soniox 只返回文字字幕，声笺里无法开启云端译音" = "· 전용 API Key: Soniox 콘솔(console.soniox.com)에서 만든 API Key, 실시간 전사 권한 필요\n· 서비스 주소(고급 설정): 보통 기본값 유지\n· 모델 ID(고급 설정): 실시간 모델, 기본값은 위와 같음. 새 버전이 나오면 여기서 변경\n· 번역 음성 재생: Soniox는 텍스트 자막만 반환하므로 Shengjian에서 클라우드 번역 음성을 켤 수 없음";
 "我正在为「声笺」（一款 macOS / Android 实时转写与翻译应用）配置云端实时转译服务「%1$@」，请一步步指导我完成开通和填写。\n\n【协议与默认值】\n%2$@\n官方文档：%3$@\n\n【声笺里需要填写的项目】\n%4$@\n\n【请你完成】\n1. 按该服务当前最新的控制台界面，说明开通入口在哪里（如有国内站和国际站之分，请分别说明）。\n2. 如何购买或领取免费额度，以及大致的计费方式（请提醒我以官网为准）。\n3. 如何创建 API Key 或所需凭证，以及需要开启哪些权限。\n4. 上面每一项分别应填写什么、在控制台的哪里找到。\n5. 常见报错的排查方法：401/403（密钥或权限）、429（限流或并发上限）、地区受限、服务或资源未开通、模型 ID 不可用。\n\n【注意】\n我不会把真实的 API Key 发给你，也请不要向我索要；需要举例时请使用占位符。如果你不确定某个界面是否已经改版，请直接说明，并告诉我官方文档中对应的位置。" = "macOS / Android용 실시간 전사·번역 앱 'Shengjian'에서 클라우드 실시간 번역 서비스 '%1$@'를 설정하고 있습니다. 가입과 설정 입력을 단계별로 안내해 주세요.\n\n[프로토콜과 기본값]\n%2$@\n공식 문서: %3$@\n\n[Shengjian에서 입력할 항목]\n%4$@\n\n[요청 사항]\n1. 이 서비스의 최신 콘솔 화면에서 가입 입구가 어디인지 (중국 사이트와 국제 사이트가 나뉘어 있다면 각각 설명).\n2. 구매 또는 무료 크레딧을 받는 방법과 대략적인 과금 방식 (공식 사이트가 기준임을 함께 알려 주세요).\n3. API Key 또는 필요한 자격 증명을 만드는 방법과 켜야 할 권한.\n4. 위의 각 항목에 무엇을 입력하고 콘솔의 어디에서 찾는지.\n5. 자주 발생하는 오류 해결 방법: 401/403(키 또는 권한), 429(속도 또는 동시 연결 제한), 지역 제한, 서비스나 리소스 미활성화, 모델 ID 사용 불가.\n\n[주의]\n실제 API Key는 보내지 않을 테니 요청하지 마세요. 예시에는 자리표시자를 사용해 주세요. 화면이 최신인지 확실하지 않으면 그렇다고 말하고 공식 문서의 해당 위치를 알려 주세요.";
 "查看对接指南" = "연동 가이드 보기";

@@ -16,11 +16,6 @@ data class LiveServiceProfile(
     val silenceMS: Int = 1000,
     /** Optional source language for protocols that support/require it (e.g. volc-ast). Empty means automatic. */
     val sourceLanguage: String = "",
-    /**
-     * Optional legacy App Key (App ID) for volc-ast dual-credential auth (`X-Api-App-Key` + `X-Api-Access-Key`).
-     * Leave blank to authenticate with the single `X-Api-Key` header. Never stores the secret API/Access Key.
-     */
-    val appKey: String = "",
 ) {
     val isGeminiLive: Boolean get() = protocolID == GEMINI_PROTOCOL_ID
     val isVolcAst: Boolean get() = protocolID == VOLC_AST_PROTOCOL_ID
@@ -52,7 +47,7 @@ data class LiveServiceProfile(
             (isGeminiLive && trimmedModel == LEGACY_GEMINI_DEFAULT_MODEL)
         val modelCustomized = !modelMatchesDefault
         if (isVolcAst) {
-            return endpointCustomized || modelCustomized || sourceLanguage.isNotBlank() || appKey.isNotBlank()
+            return endpointCustomized || modelCustomized || sourceLanguage.isNotBlank()
         }
         if (isGeminiLive || isSoniox) {
             return endpointCustomized || modelCustomized
@@ -144,9 +139,6 @@ data class LiveServiceProfile(
         if (isVolcAst) {
             if (LiveTranslateConfig.SOURCE_LANGUAGES.none { it.first == sourceLanguage })
                 throw LiveTranslateException(LiveMessage.InvalidSourceLanguage)
-            val trimmedAppKey = appKey.trim()
-            if (trimmedAppKey.isNotEmpty() && trimmedAppKey.any { it.code !in 33..126 })
-                throw LiveTranslateException(LiveMessage.InvalidAppKeyFormat)
         } else if (!isGeminiLive && !isSoniox) {
             if (turnDetection !in setOf("server_vad", "speaker_detection") || threshold !in 0.0..1.0 || silenceMS !in 1..60000)
                 throw LiveTranslateException(LiveMessage.InvalidTurnDetection)
@@ -161,10 +153,7 @@ data class LiveServiceProfile(
         .put("id", id).put("name", name).put("endpoint", endpoint).put("modelID", modelID)
         .put("protocolID", protocolID).put("version", version).put("turnDetection", turnDetection)
         .put("threshold", threshold).put("silenceMS", silenceMS).put("inputFormat", inputFormat)
-        .apply {
-            if (sourceLanguage.isNotEmpty()) put("sourceLanguage", sourceLanguage)
-            if (appKey.isNotEmpty()) put("appKey", appKey)
-        }
+        .apply { if (sourceLanguage.isNotEmpty()) put("sourceLanguage", sourceLanguage) }
 
     companion object {
         const val QWEN_DEFAULT_ID = "qwen-default"
@@ -218,7 +207,6 @@ data class LiveServiceProfile(
             endpoint: String = VOLC_AST_DEFAULT_ENDPOINT,
             resourceID: String = VOLC_AST_DEFAULT_RESOURCE_ID,
             sourceLanguage: String = "",
-            appKey: String = "",
         ) = LiveServiceProfile(
             id = id,
             name = name,
@@ -227,7 +215,6 @@ data class LiveServiceProfile(
             protocolID = VOLC_AST_PROTOCOL_ID,
             version = VOLC_AST_VERSION,
             sourceLanguage = sourceLanguage,
-            appKey = appKey,
         )
 
         fun sonioxDefault() = LiveServiceProfile(
@@ -284,13 +271,13 @@ data class LiveServiceProfile(
             else -> null
         }
 
+        /** A legacy `appKey` (volc-ast dual-credential auth, removed in issue #67) is ignored and never written again. */
         fun parse(json: JSONObject) = LiveServiceProfile(
             id = json.getString("id"), name = json.getString("name"), endpoint = json.getString("endpoint"),
             modelID = json.getString("modelID"), protocolID = json.getString("protocolID"), version = json.getString("version"),
             inputFormat = json.optString("inputFormat", "pcm"), turnDetection = json.optString("turnDetection", "server_vad"),
             threshold = json.optDouble("threshold", 0.5), silenceMS = json.optInt("silenceMS", 1000),
             sourceLanguage = json.optString("sourceLanguage", ""),
-            appKey = json.optString("appKey", ""),
         )
     }
 }

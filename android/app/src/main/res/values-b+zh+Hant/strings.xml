@@ -323,10 +323,7 @@
     <string name="source_language_label">來源語言 · %1$s ▾</string>
     <string name="source_language_auto">自動</string>
     <string name="source_language_zhen">中英雙語 (zhen)</string>
-    <string name="app_key_optional">App Key（選填）</string>
-    <string name="app_key_hint">預設留空使用新版單一 API Key（X-Api-Key）。僅舊版雙憑證鑑權時填寫 App Key，並在 API Key 欄填寫 Access Key。</string>
     <string name="err_invalid_source_language">請選擇支援的來源語言</string>
-    <string name="err_invalid_app_key_format">App Key 格式無效，請重新填寫</string>
     <string name="service_subtitle_qwen">中國直連 · 即時口譯</string>
     <string name="service_subtitle_gemini">海外多語 · 原生口譯</string>
     <string name="service_subtitle_volc">字節火山 · 音色複刻</string>
@@ -353,7 +350,7 @@
     <string name="service_summary_soniox">Soniox 即時轉寫翻譯，定稿約 0.3 秒，支援 60+ 語種和句中混說；只回傳字幕，不支援雲端譯音。</string>
     <string name="service_prompt_fields_qwen">· 專用 API Key：千問AI平台（qianwenai.com）的 API Key；若改用阿里雲百煉工作空間位址，則填寫該工作空間所在地域的 API Key\n· 服務位址（進階設定）：預設值見上；也可換成 wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime 這類地域專屬位址\n· 模型 ID（進階設定）：預設值見上\n· 斷句方式、閾值、靜音時長（進階設定）：一般保持預設</string>
     <string name="service_prompt_fields_gemini">· 專用 API Key：Google AI Studio 建立的 API Key（以 AIza 開頭）；使用 Vertex AI 時填寫 OAuth 存取權杖\n· 服務位址（進階設定）：AI Studio 保持預設；Vertex AI 需改為對應區域的 aiplatform.googleapis.com 位址\n· 模型 ID（進階設定）：預設為 Live Translate 專用同傳模型；Vertex AI 填寫 projects/…/models/… 完整路徑</string>
-    <string name="service_prompt_fields_volc">· 專用 API Key：在火山引擎豆包語音控制台開通「同聲傳譯 2.0」後建立的 API Key（新版控制台，單一 Key）\n· 資源 ID（進階設定）：預設 volc.service_type.10053，需已開通該服務\n· App Key（選填，進階設定）：僅舊版控制台的雙憑證需要；此時 API Key 欄填寫 Access Key\n· 來源語言：可選自動、中英雙語或指定語言</string>
+    <string name="service_prompt_fields_volc">· 專用 API Key：在火山引擎豆包語音控制台開通「同聲傳譯 2.0」後建立的 API Key（新版控制台，單一 Key）\n· 資源 ID（進階設定）：預設 volc.service_type.10053，需已開通該服務\n· 來源語言：可選自動、中英雙語或指定語言</string>
     <string name="service_prompt_fields_soniox">· 專用 API Key：在 Soniox 控制台（console.soniox.com）建立的 API Key，需要即時語音轉寫權限\n· 服務位址（進階設定）：一般保持預設\n· 模型 ID（進階設定）：即時模型，預設值見上；官方發布新版本後可在此更新\n· 播放譯音：Soniox 只回傳文字字幕，聲箋裡無法開啟雲端譯音</string>
     <string name="service_ai_prompt_template">我正在為「聲箋」（一款 macOS / Android 即時轉寫與翻譯應用程式）設定雲端即時轉譯服務「%1$s」，請一步步指導我完成開通和填寫。\n\n【協定與預設值】\n%2$s\n官方文件：%3$s\n\n【聲箋裡需要填寫的項目】\n%4$s\n\n【請你完成】\n1. 依該服務目前最新的控制台介面，說明開通入口在哪裡（如有國內站和國際站之分，請分別說明）。\n2. 如何購買或領取免費額度，以及大致的計費方式（請提醒我以官網為準）。\n3. 如何建立 API Key 或所需憑證，以及需要開啟哪些權限。\n4. 上面每一項分別應填寫什麼、在控制台的哪裡找到。\n5. 常見錯誤的排查方法：401/403（金鑰或權限）、429（限流或並行上限）、地區受限、服務或資源未開通、模型 ID 不可用。\n\n【注意】\n我不會把真實的 API Key 傳給你，也請不要向我索取；需要舉例時請使用預留位置。如果你不確定某個介面是否已經改版，請直接說明，並告訴我官方文件中對應的位置。</string>
     <string name="service_guide_link">查看對接指南</string>

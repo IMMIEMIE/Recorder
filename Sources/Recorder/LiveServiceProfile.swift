@@ -47,9 +47,6 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
     var inputFormat = "pcm"
     /// Optional source language for protocols that require/support it (e.g. volc-ast). Empty means automatic.
     var sourceLanguage = ""
-    /// Optional legacy App Key (App ID) for volc-ast dual-credential auth (`X-Api-App-Key` + `X-Api-Access-Key`).
-    /// Leave blank to authenticate with the single `X-Api-Key` header. Never stores the secret API/Access Key.
-    var appKey = ""
 
     var isGeminiLive: Bool { protocolID == Self.geminiProtocolID }
     var isVolcAst: Bool { protocolID == Self.volcAstProtocolID }
@@ -99,8 +96,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         name: String = volcAstDisplayName,
         endpoint: String = volcAstDefaultEndpoint,
         resourceID: String = volcAstDefaultResourceID,
-        sourceLanguage: String = "",
-        appKey: String = ""
+        sourceLanguage: String = ""
     ) -> LiveServiceProfile {
         LiveServiceProfile(
             id: id,
@@ -109,8 +105,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
             modelID: resourceID,
             protocolID: volcAstProtocolID,
             version: volcAstVersion,
-            sourceLanguage: sourceLanguage,
-            appKey: appKey
+            sourceLanguage: sourceLanguage
         )
     }
 
@@ -195,7 +190,6 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         if isVolcAst {
             return endpointCustomized || modelCustomized
                 || !sourceLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || !appKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         if isGeminiLive || isSoniox {
             return endpointCustomized || modelCustomized
@@ -302,10 +296,6 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
             guard Self.supportedSourceLanguages.contains(where: { $0.0 == sourceLanguage }) else {
                 throw AIError.message("请选择支持的源语言")
             }
-            let trimmedAppKey = appKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmedAppKey.isEmpty || trimmedAppKey.utf8.allSatisfy({ (33...126).contains($0) }) else {
-                throw AIError.message("App Key 格式无效，请重新填写")
-            }
         } else if !isGeminiLive && !isSoniox {
             guard ["server_vad", "speaker_detection"].contains(turnDetection),
                   (0...1).contains(threshold), (1...60000).contains(silenceMS) else {
@@ -319,8 +309,10 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         return ["type": turnDetection, "threshold": threshold, "silence_duration_ms": silenceMS]
     }
 
+    /// A legacy `appKey` (volc-ast dual-credential auth, removed in issue #67) is not a coding key, so old JSON
+    /// that still has it decodes cleanly and the value is dropped; it is never written again.
     enum CodingKeys: String, CodingKey {
-        case id, name, endpoint, modelID, protocolID, version, turnDetection, threshold, silenceMS, inputFormat, sourceLanguage, appKey
+        case id, name, endpoint, modelID, protocolID, version, turnDetection, threshold, silenceMS, inputFormat, sourceLanguage
     }
 
     init(
@@ -334,8 +326,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         threshold: Double = 0.5,
         silenceMS: Int = 1000,
         inputFormat: String = "pcm",
-        sourceLanguage: String = "",
-        appKey: String = ""
+        sourceLanguage: String = ""
     ) {
         self.id = id
         self.name = name
@@ -348,7 +339,6 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         self.silenceMS = silenceMS
         self.inputFormat = inputFormat
         self.sourceLanguage = sourceLanguage
-        self.appKey = appKey
     }
 
     init(from decoder: Decoder) throws {
@@ -364,7 +354,6 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         silenceMS = try c.decodeIfPresent(Int.self, forKey: .silenceMS) ?? 1000
         inputFormat = try c.decodeIfPresent(String.self, forKey: .inputFormat) ?? "pcm"
         sourceLanguage = try c.decodeIfPresent(String.self, forKey: .sourceLanguage) ?? ""
-        appKey = try c.decodeIfPresent(String.self, forKey: .appKey) ?? ""
     }
 
     func encode(to encoder: Encoder) throws {
@@ -380,7 +369,6 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         try c.encode(silenceMS, forKey: .silenceMS)
         try c.encode(inputFormat, forKey: .inputFormat)
         if !sourceLanguage.isEmpty { try c.encode(sourceLanguage, forKey: .sourceLanguage) }
-        if !appKey.isEmpty { try c.encode(appKey, forKey: .appKey) }
     }
 }
 

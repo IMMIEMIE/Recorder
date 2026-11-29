@@ -36,7 +36,7 @@
 
 - 专用 API Key：火山引擎豆包语音控制台开通「同声传译 2.0」后创建的 API Key（新版控制台单 Key，`X-Api-Key`）。
 - 资源 ID（高级设置）：默认 `volc.service_type.10053`，需已开通该服务。
-- App Key（选填，高级设置）：仅旧版控制台的双凭证需要（`X-Api-App-Key` + `X-Api-Access-Key`），此时 API Key 一栏填 Access Key。
+- 只需这一个 API Key：声笺只发送 `X-Api-Key`，不再支持旧版控制台的 App Key + Access Key 双凭证（`X-Api-App-Key` + `X-Api-Access-Key`）。旧配置里保存的 App Key 会在升级后自动丢弃。
 - 源语言：自动、中英双语或指定语言。
 
 ### Soniox（极速档）

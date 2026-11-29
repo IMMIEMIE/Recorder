@@ -177,14 +177,7 @@ struct LiveServiceAdvancedSettings: View {
                         TextField("模型 ID", text: $model.liveProfile.modelID)
                     }
                 }
-                if isVolcAst {
-                    LabeledContent("App Key（选填）") {
-                        TextField("留空使用新版单 API Key；旧版双凭证填 App Key", text: $model.liveProfile.appKey)
-                    }
-                    Text("默认仅填写专用 API Key（X-Api-Key）。如使用旧版火山语音双凭证，请在此填写 App Key 并在 API Key 栏填写 Access Key。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else if !isGeminiLive && !model.liveProfile.isSoniox {
+                if !isVolcAst && !isGeminiLive && !model.liveProfile.isSoniox {
                     Picker("断句方式", selection: $model.liveProfile.turnDetection) {
                         Text("静音检测").tag("server_vad")
                         Text("说话人检测").tag("speaker_detection")

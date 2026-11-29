@@ -57,7 +57,6 @@ struct LiveServiceGuide: Equatable {
                 fields: """
 · 专用 API Key：在火山引擎豆包语音控制台开通「同声传译 2.0」后创建的 API Key（新版控制台，单个 Key）
 · 资源 ID（高级设置）：默认 volc.service_type.10053，需已开通该服务
-· App Key（选填，高级设置）：仅旧版控制台的双凭证需要；此时 API Key 一栏填写 Access Key
 · 源语言：可选自动、中英双语或指定语言
 """)
         }

@@ -3,6 +3,7 @@ package com.localrecorder.live
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -72,8 +73,7 @@ class LiveServiceProfileTest {
                             endpoint = "wss://openspeech.byteplusapi.com/api/v4/ast/v2/translate",
                             resourceID = "volc.service_type.99999",
                             sourceLanguage = "zhen",
-                            appKey = "legacy-app-123",
-                        ).json(),
+                        ).json().put("appKey", "legacy-app-123"),
                     )
                     .put(
                         LiveServiceProfile(
@@ -115,7 +115,11 @@ class LiveServiceProfileTest {
         assertEquals("wss://openspeech.byteplusapi.com/api/v4/ast/v2/translate", volc.endpoint)
         assertEquals("volc.service_type.99999", volc.modelID)
         assertEquals("zhen", volc.sourceLanguage)
-        assertEquals("legacy-app-123", volc.appKey)
+        // The legacy volc-ast appKey (dual-credential auth, issue #67) is dropped and never written again,
+        // so the saved configuration and the copied probe configuration carry no credential field.
+        val reserialized = LiveTranslateConfig(catalog = migrated).toJson()
+        assertFalse(reserialized.contains("appKey"))
+        assertFalse(reserialized.contains("legacy-app-123"))
 
         // Gemini slot resolves to current default model constant.
         val gemini = migrated.profile(LiveServiceProfile.GEMINI_DEFAULT_ID)!!
@@ -193,7 +197,6 @@ class LiveServiceProfileTest {
             endpoint = "wss://openspeech.byteplusapi.com/api/v4/ast/v2/translate",
             resourceID = "volc.custom.1",
             sourceLanguage = "ja",
-            appKey = "app-key-999",
         )
 
         val customized = LiveServiceCatalog(customQwen).using(customGemini).using(customVolc)
