@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct RecorderApp: App {
     @StateObject private var model = AppModel()
+    @StateObject private var errorLog = ErrorLogViewModel(store: ErrorLogStore.shared)
     @ObservedObject private var interface = InterfaceLanguageSettings.shared
     var body: some Scene {
         WindowGroup(Text(verbatim: interface.string("声笺 · 实时转写")), id: "main") {
@@ -19,6 +20,7 @@ struct RecorderApp: App {
                 ScrollView { LiveTranslateSettingsView(model: model).padding(24) }.tabItem { Label("LiveTranslate", systemImage: "globe") }
                 AISettingsView().tabItem { Label("AI 服务", systemImage: "sparkles") }
                 ScrollView { SessionSettingsView(model: model).padding(24) }.tabItem { Label("会话记录", systemImage: "clock.arrow.circlepath") }
+                ErrorLogSettingsView(log: errorLog).tabItem { Label("错误日志", systemImage: "exclamationmark.triangle") }
             }.frame(minWidth: 640, idealWidth: 680, minHeight: 600).tint(DesignTokens.primary)
         }
         .environment(\.locale, interface.locale)

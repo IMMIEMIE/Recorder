@@ -177,6 +177,9 @@ final class AppModel: ObservableObject {
     private let liveKeyReader: (String) throws -> String?
     private let liveAllowLocalhost: Bool
     private let liveDefaults: UserDefaults
+    /// The local error log (docs/ERROR-LOG.md); nil in tests that do not pass one.
+    let errorLog: ErrorLogStore?
+    private var lastErrorLogged: (key: String, at: Date)?
     private var liveSession: (any LiveTranslationSession)?
     private var liveRowRevisions: [String: Int] = [:]
     private var liveSentenceRows = LiveSentenceRows()
@@ -297,6 +300,7 @@ final class AppModel: ObservableObject {
          localSpeech: (any LocalSpeechOutputting)? = nil,
          replaySpeech: (any LocalSpeechOutputting)? = nil,
          sessionStore: SessionStore? = nil,
+         errorLog: ErrorLogStore? = nil,
          screenCaptureAuthorized: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() },
          requestMicrophoneAccess: @escaping (@escaping (Bool) -> Void) -> Void = { AVCaptureDevice.requestAccess(for: .audio, completionHandler: $0) }) {
         self.integrateSystem = integrateSystem
@@ -310,6 +314,8 @@ final class AppModel: ObservableObject {
         self.replaySpeech = replaySpeech ?? LocalSpeechOutput()
         self.liveAllowLocalhost = liveAllowLocalhost
         liveDefaults = defaults
+        // Tests (integrateSystem: false) never write the real log unless they pass a store.
+        self.errorLog = errorLog ?? (integrateSystem ? ErrorLogStore.shared : nil)
         let restoredInput = AudioInputSource.restore(defaults: defaults)
         restoringAudioSource = true
         audioSource = restoredInput.source.rawValue
@@ -329,8 +335,8 @@ final class AppModel: ObservableObject {
             guard let self, self.liveConfiguration.provider == .hyLocal else { return }
             self.livePlaying = playing
         }
-        self.localSpeech.onFailure = { [weak self] message in self?.error = message; self?.stopLivePlayback() }
-        self.replaySpeech.onFailure = { [weak self] message in self?.error = message; self?.stopReplay() }
+        self.localSpeech.onFailure = { [weak self] message in self?.error = message; self?.recordAudioError(message); self?.stopLivePlayback() }
+        self.replaySpeech.onFailure = { [weak self] message in self?.error = message; self?.recordAudioError(message); self?.stopReplay() }
         apiTranslations.onUpdate = { [weak self] id, text, done in
             guard let self else { return }
             // Negative unit IDs are reserved for frontend API translations.
@@ -348,7 +354,7 @@ final class AppModel: ObservableObject {
         capture.onFailure = { [weak self] message in DispatchQueue.main.async {
             guard let self, self.recording else { return }
             let formatted = self.audioSource == AudioInputSource.systemMix.rawValue ? "麦克风采集异常：\(message)" : message
-            self.stop(); self.error = formatted
+            self.stop(); self.error = formatted; self.recordAudioError(formatted)
         } }
         capture.onPCM = { [weak self] pcm, rms in self?.audio(pcm, rms: rms) }
         if integrateSystem {
@@ -438,7 +444,7 @@ final class AppModel: ObservableObject {
         translatorSelectionLoaded = false
         let channel: BackendChannel
         do { channel = try LocalBackend.makeChannel() }
-        catch { self.error = "无法创建本地配置目录"; state = "error"; return }
+        catch { self.error = "无法创建本地配置目录"; state = "error"; recordEngineError(self.error); return }
         channel.onEvent = { [weak self] event in DispatchQueue.main.async {
             guard let self, self.generation == currentGeneration else { return }
             self.handle(event)
@@ -446,6 +452,7 @@ final class AppModel: ObservableObject {
         channel.onFailure = { [weak self] message in DispatchQueue.main.async {
             guard let self, self.generation == currentGeneration else { return }
             self.stopInputs(); self.state = "error"; self.error = message
+            self.recordEngineError(message)
         } }
         transport = channel
         command("hello")
@@ -682,7 +689,7 @@ final class AppModel: ObservableObject {
             microphoneAccessRequester { [weak self] granted in DispatchQueue.main.async {
                 guard let self, self.pendingStart, self.startAttempt == attempt else { return }
                 if self.integrateSystem { self.updatePermission() }
-                guard granted else { self.pendingStart = false; self.error = "请在系统设置中允许麦克风访问"; return }
+                guard granted else { self.pendingStart = false; self.error = "请在系统设置中允许麦克风访问"; self.recordAudioError(self.error); return }
                 proceed()
             } }
         case .system:
@@ -698,6 +705,7 @@ final class AppModel: ObservableObject {
                 guard micGranted else {
                     self.pendingStart = false
                     self.error = "混音模式需要麦克风权限，请在系统设置 → 隐私与安全性 → 麦克风中允许声笺。"
+                    self.recordAudioError(self.error)
                     return
                 }
                 self.updateScreenCapturePermission()
@@ -758,7 +766,7 @@ final class AppModel: ObservableObject {
         capture.onFailure = { [weak self] message in DispatchQueue.main.async {
             guard let self, self.session == currentSession, self.recording else { return }
             let formatted = mode == .systemMix ? "麦克风采集异常：\(message)" : message
-            self.stop(); self.error = formatted
+            self.stop(); self.error = formatted; self.recordAudioError(formatted)
         } }
         additionalInput.onEnd = { [weak self] in DispatchQueue.main.async {
             guard let self, self.session == currentSession, self.recording else { return }
@@ -766,7 +774,7 @@ final class AppModel: ObservableObject {
         } }
         additionalInput.onFailure = { [weak self] message in DispatchQueue.main.async {
             guard let self, self.session == currentSession, self.recording else { return }
-            self.stop(); self.error = message
+            self.stop(); self.error = message; self.recordAudioError(message)
         } }
         do {
             switch mode {
@@ -788,6 +796,7 @@ final class AppModel: ObservableObject {
                         self.updateScreenCapturePermission()
                         self.stop()
                         self.error = "无法采集系统声音：\(error.localizedDescription)。请在系统设置 → 隐私与安全性中允许声笺录制屏幕与系统音频；如刚开启权限，请重启声笺后重试。"
+                        self.recordAudioError(self.error, detail: String(describing: error))
                     }
                 }
             case .systemMix:
@@ -800,6 +809,7 @@ final class AppModel: ObservableObject {
                 } catch {
                     stop()
                     self.error = "麦克风采集异常：\(error.localizedDescription)"
+                    recordAudioError(self.error, detail: String(describing: error))
                     return
                 }
                 Task { @MainActor [weak self] in
@@ -813,13 +823,14 @@ final class AppModel: ObservableObject {
                         self.updateScreenCapturePermission()
                         self.stop()
                         self.error = "系统声音采集异常：\(error.localizedDescription)。请在系统设置 → 隐私与安全性中允许声笺录制屏幕与系统音频；如刚开启权限，请重启声笺后重试。"
+                        self.recordAudioError(self.error, detail: String(describing: error))
                     }
                 }
             case .microphone:
                 capture.onPCM = { [weak self] pcm, rms in self?.audio(pcm, rms: rms) }
                 try capture.start(device: device)
             }
-        } catch { stop(); self.error = error.localizedDescription }
+        } catch { stop(); self.error = error.localizedDescription; recordAudioError(self.error, detail: String(describing: error)) }
     }
 
     private func stopInputs() {
@@ -841,7 +852,7 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.session == audioSession, self.recording else { return }
             self.level = min(1, rms * 8)
-            if !sent { self.stop(); self.error = "音频传输积压，已停止采集并处理已排队音频；最后一个未发送音频块未能保留。" }
+            if !sent { self.stop(); self.error = "音频传输积压，已停止采集并处理已排队音频；最后一个未发送音频块未能保留。"; self.recordAudioError(self.error) }
         }
     }
 
@@ -960,7 +971,9 @@ final class AppModel: ObservableObject {
             let value = total > 0 ? min(1, completed / total) : 0, label = event["detail"] as? String ?? ""
             if event["role"] as? String == "translator" { translatorProgress = value; translatorProgressLabel = label }
             else { progress = value; progressLabel = label }
-        case "error": error = event["message"] as? String ?? "未知错误"
+        case "error":
+            error = event["message"] as? String ?? "未知错误"
+            recordEngineError(error)
         default: break
         }
     }
@@ -1166,11 +1179,13 @@ extension AppModel {
                 guard let self, self.hyLoadAttempt == attempt else { return }
                 self.hyRuntimeState = "error"; self.hyRuntimeDetail = message
                 self.state = "error"; self.error = message
+                self.recordEngineError(message, protocolID: "hy-simulmt")
             }
             do { try self.hyRuntime.load(executableURL: executable, modelURL: URL(fileURLWithPath: path)) }
             catch {
                 self.hyRuntimeState = "error"; self.hyRuntimeDetail = error.localizedDescription
                 self.state = "error"; self.error = error.localizedDescription
+                self.recordEngineError(error.localizedDescription, protocolID: "hy-simulmt")
             }
         }
     }
@@ -1190,7 +1205,11 @@ extension AppModel {
         do {
             let draft = try liveDraft()
             connectLive(test: true, configuration: draft, draftKey: liveKeyInput.trimmingCharacters(in: .whitespacesAndNewlines))
-        } catch { liveMessage = error.localizedDescription }
+        } catch {
+            liveMessage = error.localizedDescription
+            recordLiveError("test_connection", configuration: liveConfiguration, message: liveMessage,
+                            detail: "draft rejected", draftKey: liveKeyInput)
+        }
     }
     private func connectLive(test: Bool, configuration draft: LiveTranslateConfiguration? = nil, draftKey: String = "") {
         let attempt = UUID(); liveAttempt = attempt
@@ -1204,6 +1223,7 @@ extension AppModel {
             catch {
                 pendingStart = false; liveMessage = error.localizedDescription
                 if !test { self.error = liveMessage }
+                recordLiveError(test ? "test_connection" : "session_error", configuration: configuration, message: liveMessage, draftKey: draftKey)
                 return
             }
         }
@@ -1218,8 +1238,10 @@ extension AppModel {
             state = "connecting"; detail = configuration.provider == .hyLocal ? "正在启动本地翻译会话…" : "正在连接 LiveTranslate…"
         }
         liveMessage = configuration.provider == .hyLocal ? "正在确认本地会话…" : "正在连接并确认会话配置…"
+        var reachedReady = false
         client.onReady = { [weak self, weak client] in
             guard let self, self.liveAttempt == attempt, let client, self.liveSession === client else { return }
+            reachedReady = true
             if test { client.finish() }
             else {
                 guard self.pendingStart else { client.cancel(); return }
@@ -1227,9 +1249,12 @@ extension AppModel {
                     self.localSpeech.start(session: currentSession, language: configuration.language,
                         volume: Double(configuration.volume), timing: configuration.playbackTiming, enabled: configuration.audioOutput)
                 } else if configuration.audioOutput {
-                    self.liveAudioPlayer.onFailure = { [weak self] message in self?.error = message; self?.stopLivePlayback() }
+                    self.liveAudioPlayer.onFailure = { [weak self] message in self?.error = message; self?.recordAudioError(message); self?.stopLivePlayback() }
                     do { try self.liveAudioPlayer.start(volume: configuration.volume) }
-                    catch { self.error = "无法播放译音，请检查系统声音输出；字幕继续更新"; self.liveAudioMuted = true }
+                    catch {
+                        self.error = "无法播放译音，请检查系统声音输出；字幕继续更新"; self.liveAudioMuted = true
+                        self.recordAudioError(self.error, detail: String(describing: error))
+                    }
                 }
                 self.state = "recording"; self.beginCapture()
             }
@@ -1261,7 +1286,7 @@ extension AppModel {
             case .audio(let pcm):
                 guard configuration.audioOutput, !self.liveAudioMuted else { return }
                 do { try self.liveAudioPlayer.append(pcm); self.livePlaying = true }
-                catch { self.error = error.localizedDescription; self.stopLivePlayback() }
+                catch { self.error = error.localizedDescription; self.recordAudioError(self.error); self.stopLivePlayback() }
             case .slowService(let slow):
                 self.liveServiceSlow = slow
             case .audioPending:
@@ -1271,7 +1296,7 @@ extension AppModel {
                 self.replayRevision = self.replayCache.revision
             case .playbackWarning(let message):
                 guard !self.liveAudioMuted else { return }
-                self.error = message; self.stopLivePlayback()
+                self.error = message; self.recordAudioError(message); self.stopLivePlayback()
             case .untranslatedAudio(let start, let end):
                 self.liveUntranslatedRanges.append((start, end))
                 self.error = String(format: "%.1f–%.1f 秒的音频未能完整翻译，已有文字已保留", Double(start) / 16000, Double(end) / 16000)
@@ -1281,9 +1306,14 @@ extension AppModel {
                 self.translationTick += 1
             }
         }
-        client.onEnd = { [weak self] message in
+        client.onEnd = { [weak self, weak client] message in
             guard let self, self.liveAttempt == attempt else { return }
             self.liveAttempt = UUID()
+            if let message, self.switchAfterDrain == nil {
+                let category = test ? "test_connection" : reachedReady ? "session_interrupted" : "session_error"
+                self.recordLiveError(category, configuration: configuration, message: message,
+                                     diagnostics: client?.endDiagnostics ?? .init(), draftKey: draftKey)
+            }
             self.audioLock.lock(); self.accepting = false; self.liveSession = nil; self.audioLock.unlock()
             self.liveTesting = false
             if !test {
@@ -1325,6 +1355,8 @@ extension AppModel {
             liveTesting = false; pendingStart = false
             liveMessage = error.localizedDescription
             if !test { state = "ready"; self.error = error.localizedDescription }
+            recordLiveError(test ? "test_connection" : "session_error", configuration: configuration, message: liveMessage,
+                            detail: String(describing: error), draftKey: draftKey)
         }
     }
     func canReplay(_ transcript: Transcript) -> Bool {
@@ -1691,5 +1723,77 @@ extension AppModel {
         TextExport.save(SessionExport.render(file, format: format, content: content),
                         fileName: SessionExport.fileName(file, format: format),
                         fileExtension: format.fileExtension, title: "导出会话") { [weak self] message in self?.error = message }
+    }
+}
+
+// MARK: - Local error log (docs/ERROR-LOG.md)
+
+extension AppModel {
+    /// Service metadata, transport facts and the message the user saw; never transcript text, audio or keys
+    /// (the keys in use are passed as `secrets` so the redactor can remove any echo of them).
+    func recordLiveError(_ category: String, configuration: LiveTranslateConfiguration, message: String,
+                         diagnostics: LiveEndDiagnostics = .init(), detail: String = "", draftKey: String = "") {
+        var event = ErrorLogEvent(category: category)
+        var params = ["targetLanguage": configuration.language, "audioOutput": String(configuration.audioOutput),
+                      "audioSource": audioSource]
+        if configuration.provider == .hyLocal {
+            event.profileID = "hy-local"; event.protocolID = "hy-simulmt"; event.authMode = "none"
+        } else {
+            let profile = configuration.profile
+            let key = ((try? liveKeyReader(configuration.keyAccount)) ?? nil) ?? ""
+            let draft = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            event.secrets = [key, draft]
+            event.profileID = profile.id; event.protocolID = profile.protocolID; event.version = profile.version
+            event.endpoint = profile.endpoint; event.modelID = profile.modelID
+            if profile.isVolcAst {
+                event.authMode = "x-api-key"
+                if !profile.sourceLanguage.isEmpty { params["sourceLanguage"] = profile.sourceLanguage }
+                params["mode"] = configuration.audioOutput ? "s2s" : "s2t"
+            } else if profile.isGeminiLive {
+                let url = try? configuration.url(allowLocalhost: liveAllowLocalhost)
+                event.authMode = url.map { GeminiLiveProtocol.usesBearerAuth(url: $0, key: draft.isEmpty ? key : draft) } == true
+                    ? "authorization-bearer" : "x-goog-api-key"
+            } else {
+                event.authMode = "authorization-bearer"
+            }
+        }
+        if configuration.audioOutput { params["playbackTiming"] = configuration.playbackTiming.rawValue }
+        event.sessionParams = params
+        event.httpStatus = diagnostics.httpStatus; event.wsCloseCode = diagnostics.closeCode
+        event.serviceCode = diagnostics.serviceCode; event.traceID = diagnostics.traceID
+        event.userMessage = InterfaceLanguageSettings.shared.localizeMessage(message)
+        event.detail = [diagnostics.reason, detail].filter { !$0.isEmpty }.joined(separator: " · ")
+        recordError(event)
+    }
+
+    /// Microphone, system audio, file input and translated-speech playback failures.
+    func recordAudioError(_ message: String, detail: String = "") {
+        var event = ErrorLogEvent(category: "audio_error", protocolID: "audio-input", authMode: "none")
+        event.sessionParams = ["audioSource": audioSource]
+        if liveEnabled { event.sessionParams["mode"] = liveConfiguration.provider == .hyLocal ? "hy-simulmt" : liveConfiguration.profile.protocolID }
+        event.userMessage = InterfaceLanguageSettings.shared.localizeMessage(message)
+        event.detail = detail
+        recordError(event)
+    }
+
+    /// Local backend (ASR/translation engines) and Hy-SimulMT load or runtime failures.
+    func recordEngineError(_ message: String, protocolID: String = "local-backend") {
+        var event = ErrorLogEvent(category: "engine_error", protocolID: protocolID, authMode: "none")
+        event.modelID = protocolID == "hy-simulmt" ? "" : activeModelID
+        event.userMessage = InterfaceLanguageSettings.shared.localizeMessage(message)
+        if protocolID == "local-backend", asrProvider == "api" {
+            event.secrets = [((try? APIKeyStore.read(endpoint: "asr:" + asrAPIBaseURL)) ?? nil) ?? ""]
+        }
+        recordError(event)
+    }
+
+    /// The same failure surfaced twice within 2 s (e.g. a helper crash ends the session and the load) is kept once.
+    private func recordError(_ event: ErrorLogEvent) {
+        guard let errorLog else { return }
+        let key = event.protocolID + "\u{1F}" + event.userMessage
+        let now = Date()
+        if let last = lastErrorLogged, last.key == key, now.timeIntervalSince(last.at) < 2 { return }
+        lastErrorLogged = (key, now)
+        errorLog.record(event)
     }
 }

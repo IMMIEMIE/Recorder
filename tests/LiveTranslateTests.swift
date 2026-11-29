@@ -579,6 +579,7 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         try await runGeminiLiveTests(audioURL: audioURL)
         try await runSeedLiveInterpretTests(qwenBase: base, audioURL: audioURL)
         try await runSonioxTests(qwenBase: base, audioURL: audioURL)
+        try await runErrorLogTests(qwenBase: base, audioURL: audioURL)
     }
 
     @MainActor static func runBuiltInServiceMigrationTests() throws {
@@ -1529,6 +1530,89 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         app.liveProfile = app.liveProfile.switchingProtocol(to: LiveServiceProfile.volcAstProtocolID)
         try check(app.liveKeyInput.isEmpty, "switching protocol clears draft liveKeyInput")
         print("PASS: Seed-LiveInterpret 2.0 Protobuf codec, auth modes, S2T/S2S, OggS guard, errors, and AppModel Qwen<->Seed switching")
+    }
+
+    /// Connection-test failures and session errors reach the local error log with their diagnostics on all four
+    /// cloud services, while keys, URL parameters, transcripts and translations never reach its files or copies.
+    @MainActor static func runErrorLogTests(qwenBase: String, audioURL: URL) async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let geminiBase = env["RECORDER_GEMINI_MOCK"], let volcBase = env["RECORDER_VOLC_AST_MOCK"],
+              let sonioxBase = env["RECORDER_SONIOX_MOCK"] else { throw LiveTestError(message: "Use scripts/test_livetranslate.sh") }
+        let logRoot = FileManager.default.temporaryDirectory.appendingPathComponent("error-log-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: logRoot) }
+        let log = ErrorLogStore(directory: logRoot.appendingPathComponent("logs"), appVersion: "0.9.1")
+        let keys = ["mock-only", "mock-volc-key", "mock-gemini-key-1234", "mock-soniox"]
+        func key(for account: String) -> String {
+            if account.contains(volcBase) { return keys[1] }
+            if account.contains(geminiBase) { return keys[2] }
+            if account.contains(sonioxBase) { return keys[3] }
+            return keys[0]
+        }
+        func run(_ profile: LiveServiceProfile, record: Bool = false) async throws -> ErrorLogEntry {
+            let suite = "recorder.error-log.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            var config = LiveTranslateConfiguration(enabled: true, language: "en")
+            config.catalog.use(profile)
+            try config.save(defaults: defaults, allowLocalhost: true)
+            let before = log.readEntriesNow().count
+            let app = AppModel(defaults: defaults, integrateSystem: false, liveAllowLocalhost: true,
+                               liveClientFactory: { LiveTranslateClient(allowLocalhost: true) },
+                               liveKeyReader: { key(for: $0) }, errorLog: log)
+            defer { app.shutdown() }
+            if record {
+                app.audioSource = "file"; app.audioFileURL = audioURL
+                app.start()
+                try await waitFor { app.state == "ready" && !app.error.isEmpty }
+            } else {
+                app.testLiveConnection()
+                try await waitFor { !app.liveTesting }
+                try check(!app.liveMessage.contains("成功"), "test fails: \(profile.endpoint)")
+            }
+            log.flush()
+            let entries = log.readEntriesNow()
+            try check(entries.count == before + 1, "one entry per failure: \(profile.endpoint)")
+            return entries[0]
+        }
+        func mode(_ path: String) -> Int {
+            ((try? FileManager.default.attributesOfItem(atPath: path)[.posixPermissions]) as? NSNumber)?.intValue ?? -1
+        }
+        func waitFor(_ condition: () -> Bool) async throws {
+            for _ in 0..<300 where !condition() { try await Task.sleep(nanoseconds: 20_000_000) }
+            try check(condition(), "error log scenario finished")
+        }
+
+        let qwen = try await run(LiveServiceProfile(id: LiveServiceProfile.qwenDefaultID, name: LiveServiceProfile.qwenDisplayName,
+                                                    endpoint: qwenBase + "/unauthorized"))
+        try check(qwen.category == "test_connection" && qwen.service?.protocolID == "qwen-livetranslate" && qwen.service?.version == "3.8"
+                  && qwen.httpStatus == 401 && qwen.authMode == "authorization-bearer", "Qwen test failure diagnostics")
+        try check(qwen.endpoint == qwenBase + "/unauthorized" && qwen.modelID == LiveServiceProfile.qwenDefaultModelID
+                  && qwen.sessionParams?["targetLanguage"] == "en" && qwen.platform == "macOS" && qwen.appVersion == "0.9.1",
+                  "Qwen endpoint without the model query, model and params")
+        let quota = try await run(LiveServiceProfile(id: LiveServiceProfile.qwenDefaultID, name: LiveServiceProfile.qwenDisplayName,
+                                                     endpoint: qwenBase + "/error"))
+        try check(quota.serviceCode == "insufficient_quota" && quota.detail == "error: DO NOT DISPLAY [REDACTED]", "service code, echoed key redacted: \(quota.detail ?? "")")
+        let dropped = try await run(LiveServiceProfile(id: LiveServiceProfile.qwenDefaultID, name: LiveServiceProfile.qwenDisplayName,
+                                                       endpoint: qwenBase + "/drop-once/error-log"), record: true)
+        try check(dropped.category == "session_interrupted" && dropped.userMessage?.isEmpty == false, "running session interrupted")
+        let seed = try await run(LiveServiceProfile.seedLiveInterpret(endpoint: volcBase + "/session-failed-auth"))
+        try check(seed.category == "test_connection" && seed.service?.protocolID == "volc-ast" && seed.authMode == "x-api-key"
+                  && seed.serviceCode == "11200" && seed.modelID == "volc.service_type.10053" && seed.sessionParams?["mode"] == "s2t",
+                  "Seed service status and x-api-key auth mode")
+        try check(seed.detail == "permission denied [REDACTED]", "Seed echoed key redacted: \(seed.detail ?? "")")
+        let gemini = try await run(LiveServiceProfile.geminiDefault().with(endpoint: geminiBase + "/unauthorized"))
+        try check(gemini.service?.protocolID == "gemini-live" && gemini.httpStatus == 401 && gemini.authMode == "x-goog-api-key", "Gemini diagnostics")
+        let soniox = try await run(LiveServiceProfile.sonioxDefault().with(endpoint: sonioxBase + "/unauthorized"))
+        try check(soniox.service?.protocolID == "soniox-rt" && soniox.httpStatus == 401 && soniox.authMode == "authorization-bearer", "Soniox diagnostics")
+
+        let files = try FileManager.default.contentsOfDirectory(at: logRoot.appendingPathComponent("logs"), includingPropertiesForKeys: nil)
+        let raw = try files.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
+        let copied = ErrorLogEntry.report(log.readEntriesNow())
+        for secret in keys + ["Before the break", "Hello world", "你好", "model="] {
+            try check(!raw.contains(secret) && !copied.contains(secret), "never logged: \(secret)")
+        }
+        try check(files.allSatisfy { mode($0.path) == 0o600 } && mode(logRoot.appendingPathComponent("logs").path) == 0o700, "log file modes")
+        print("PASS: error log hooks on Qwen, Seed-LiveInterpret, Gemini and Soniox; nothing secret or spoken reaches the log")
     }
 
     @MainActor static func runSonioxTests(qwenBase: String, audioURL: URL) async throws {
