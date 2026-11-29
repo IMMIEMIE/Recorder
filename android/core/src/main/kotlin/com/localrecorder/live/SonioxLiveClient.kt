@@ -45,6 +45,7 @@ class SonioxLiveClient(
     private var httpStatus: Int? = null
     private var deadline: ScheduledFuture<*>? = null
     private var cause: LiveMessage? = null
+    private var wire = WireDiagnostics()
     private var sentBytes = 0L
 
     // Audio is sent as raw binary frames, so OkHttp's queue size is already in PCM bytes.
@@ -130,6 +131,8 @@ class SonioxLiveClient(
             val code = if (json.has("error_code") && !json.isNull("error_code")) json.optInt("error_code", -1).takeIf { it > 0 } else null
             val type = json.optStringOrNull("error_type").orEmpty()
             diagnostic("soniox error: code=${code ?: "-"} type=$type")
+            wire = wire.copy(serviceCode = listOfNotNull(code?.toString(), type.ifEmpty { null }).joinToString(":"),
+                reason = json.optStringOrNull("error_message").orEmpty())
             val classified = SonioxAdapter.classifyError(code, type, json.optStringOrNull("error_message").orEmpty())
             classified.cause?.let(::note)
             end(classified.error, recoverable = classified.recoverable, kind = classified.kind)
@@ -170,6 +173,7 @@ class SonioxLiveClient(
     private fun closing(code: Int, reason: String) {
         if (closed) return
         diagnostic("soniox server closing: code=$code")
+        wire = wire.copy(closeCode = code, reason = reason)
         if (code == 1000) {
             flush()
             if (finishing) {
@@ -205,7 +209,7 @@ class SonioxLiveClient(
         socket = null
         if (notify) {
             val detailMsg = cause ?: if (error != null && recoverable) LiveMessage.CauseDisconnected else null
-            val ended = EndCause(kind, detailMsg?.defaultText.orEmpty(), detailMsg, error)
+            val ended = EndCause(kind, detailMsg?.defaultText.orEmpty(), detailMsg, error, wire)
             callbackExecutor.execute { listener.onEnd(error?.defaultText, recoverable, ended) }
         }
         queue.shutdown()
@@ -230,6 +234,8 @@ class SonioxLiveClient(
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             val status = response?.code
+            val trace = WireDiagnostics.traceId(response)
+            val failure = t.javaClass.simpleName
             val detail = "soniox failure: ${t.javaClass.simpleName}" + (status?.let { " (HTTP $it)" } ?: "")
             response?.close()
             post {
@@ -237,6 +243,7 @@ class SonioxLiveClient(
                 diagnostic(detail)
                 note(if (status != null) LiveMessage.CauseHandshakeFailed(status) else LiveMessage.CauseNetworkFailure(t.javaClass.simpleName))
                 httpStatus = status
+                if (!closed && wire.httpStatus == null && wire.closeCode == null) wire = wire.copy(httpStatus = status, traceId = trace.ifEmpty { wire.traceId }, reason = failure)
                 // A drop while draining the tail keeps what was shown.
                 if (finishing) flush()
                 disconnected()

@@ -167,6 +167,7 @@ final class GeminiLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
     var onEvent: ((LiveTranslationSessionEvent) -> Void)?
     var onEnd: ((String?) -> Void)?
     private(set) var endKind = LiveCloudEndKind.other
+    private(set) var endDiagnostics = LiveEndDiagnostics()
 
     private let queue = DispatchQueue(label: "recorder.gemini-live")
     private let finishTimeout: TimeInterval
@@ -268,6 +269,7 @@ final class GeminiLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
             self.playbackTiming = configuration.playbackTiming
             self.playbackMuted = false
             self.endKind = .other
+            self.endDiagnostics = LiveEndDiagnostics()
             self.pending.removeAll(); self.buffered = 0; self.sending = false
             self.setupSent = false; self.ready = false; self.finishing = false; self.closed = false
             self.goAwayReceived = false; self.idleFinishTimer = false
@@ -415,6 +417,9 @@ final class GeminiLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
             let code = errorObj["code"] as? Int
             let message = errorObj["message"] as? String ?? ""
             let classified = GeminiLiveProtocol.classifyError(httpStatus: code, closeCode: nil, detail: "\(status) \(message)")
+            endDiagnostics = .socket(socket)
+            endDiagnostics.serviceCode = [code.map(String.init) ?? "", status].filter { !$0.isEmpty }.joined(separator: ":")
+            endDiagnostics.reason = message
             endKind = classified.kind
             end(classified.message)
             return
@@ -659,6 +664,7 @@ final class GeminiLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
         }
         let status = (socket?.response as? HTTPURLResponse)?.statusCode
         let classified = GeminiLiveProtocol.classifyError(httpStatus: status, closeCode: code, detail: reason)
+        endDiagnostics = .socket(socket); endDiagnostics.closeCode = code; endDiagnostics.reason = reason
         endKind = classified.kind
         if code == URLSessionWebSocketTask.CloseCode.normalClosure.rawValue {
             end("LiveTranslate 会话意外结束，已保留收到的文字")
@@ -681,6 +687,7 @@ final class GeminiLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
             closeCode: closeCode == 0 ? nil : closeCode,
             detail: reason
         )
+        endDiagnostics = .socket(socket)
         endKind = classified.kind
         end(classified.message)
     }

@@ -5,6 +5,7 @@ import Foundation
 /// All transport state lives on one serial queue; audio producers only enqueue bounded data.
 final class SeedLiveInterpretClient: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private(set) var endKind = LiveCloudEndKind.other
+    private(set) var endDiagnostics = LiveEndDiagnostics()
     var onSlowService: ((Bool) -> Void)?
     var onReady: (() -> Void)?
     var onResponse: ((VolcAstTranslateResponse) -> Void)?
@@ -230,6 +231,7 @@ final class SeedLiveInterpretClient: NSObject, URLSessionWebSocketDelegate, @unc
         if response.hasErrorStatus {
             let code = response.responseMeta?.statusCode ?? 0
             let message = response.responseMeta?.message ?? ""
+            recordServiceStatus(code: code, message: message)
             endKind = Self.classifyStatus(code: code, detail: message)
             end(endKind.message ?? Self.serviceError(code: code, detail: message))
             return false
@@ -252,6 +254,7 @@ final class SeedLiveInterpretClient: NSObject, URLSessionWebSocketDelegate, @unc
         case .sessionFailed, .connectionFailed, .sessionCanceled:
             let code = response.responseMeta?.statusCode ?? 0
             let message = response.responseMeta?.message ?? ""
+            recordServiceStatus(code: code, message: message)
             endKind = Self.classifyStatus(code: code, detail: message)
             end(endKind.message ?? Self.serviceError(code: code, detail: message))
             return false
@@ -266,9 +269,18 @@ final class SeedLiveInterpretClient: NSObject, URLSessionWebSocketDelegate, @unc
         return true
     }
 
+    /// Upstream status for the error log; the handshake's `X-Tt-Logid` is kept as the trace ID.
+    private func recordServiceStatus(code: Int32, message: String) {
+        var diagnostics = LiveEndDiagnostics.socket(socket)
+        diagnostics.serviceCode = code == 0 ? "" : String(code)
+        diagnostics.reason = message
+        endDiagnostics = diagnostics
+    }
+
     private func connectionError() -> String {
         let status = (socket?.response as? HTTPURLResponse)?.statusCode
         let reason = socket?.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        endDiagnostics = .socket(socket)
         endKind = .classify(code: status == 429 ? status : socket?.closeCode.rawValue, detail: reason)
         if let message = endKind.message { return message }
         switch status {
@@ -319,6 +331,7 @@ final class SeedLiveInterpretSession: LiveTranslationSession {
     var onEvent: ((LiveTranslationSessionEvent) -> Void)?
     var onEnd: ((String?) -> Void)?
     var endKind: LiveCloudEndKind { client.endKind }
+    var endDiagnostics: LiveEndDiagnostics { client.endDiagnostics }
 
     private struct TurnState {
         var id: String

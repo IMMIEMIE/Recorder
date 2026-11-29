@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Settings and saved sessions (finalized transcripts, filesDir/sessions) never leave the device. -->
+<!-- Settings, saved sessions (finalized transcripts, filesDir/sessions) and the error log (filesDir/logs) never leave the device. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="." />
         <exclude domain="file" path="sessions/" />
+        <exclude domain="file" path="logs/" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="." />
         <exclude domain="file" path="sessions/" />
+        <exclude domain="file" path="logs/" />
     </device-transfer>
 </data-extraction-rules>

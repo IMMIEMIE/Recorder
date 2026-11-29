@@ -357,4 +357,23 @@
     <string name="service_copy_ai_prompt">Prompt für KI kopieren</string>
     <string name="service_ai_prompt_clipboard">Einrichtungs-Prompt</string>
     <string name="speech_unsupported_soniox">Soniox liefert nur Untertitel, keine übersetzte Sprache aus der Cloud; die Spracheinstellung der anderen Dienste bleibt erhalten.</string>
+    <string name="error_log_title">Fehlerprotokoll</string>
+    <string name="error_log_count">%1$d Einträge</string>
+    <string name="error_log_note">Nur auf diesem Gerät gespeichert, 30 Tage aufbewahrt</string>
+    <string name="error_log_privacy">Erfasst fehlgeschlagene Verbindungstests, Sitzungsabbrüche, Fehler bei der Audioaufnahme und ähnliche Probleme zur Fehlersuche oder für Fehlerberichte. API-Schlüssel, Zugangsdaten, Adressparameter, Audio, Transkripte und Übersetzungen werden nie gespeichert.</string>
+    <string name="error_log_copy_all">Alle kopieren</string>
+    <string name="error_log_clear">Löschen…</string>
+    <string name="error_log_empty">Keine Fehler aufgezeichnet</string>
+    <string name="error_log_loading">Wird geladen…</string>
+    <string name="error_log_clear_title">Fehlerprotokoll löschen?</string>
+    <string name="error_log_clear_confirm">Fehlerprotokoll löschen</string>
+    <string name="error_log_clear_message">Alle %1$d Fehlereinträge werden von diesem Gerät gelöscht. Dies kann nicht rückgängig gemacht werden.</string>
+    <string name="error_log_copy_one">Diesen Eintrag kopieren</string>
+    <string name="error_log_category_test">Verbindungstest</string>
+    <string name="error_log_category_session_error">Sitzungsfehler</string>
+    <string name="error_log_category_interrupted">Sitzung unterbrochen</string>
+    <string name="error_log_category_audio">Audioaufnahme</string>
+    <string name="error_log_category_engine">Lokale Engine</string>
+    <string name="error_log_export">Als Datei exportieren</string>
+    <string name="error_log_share">Teilen</string>
 </resources>

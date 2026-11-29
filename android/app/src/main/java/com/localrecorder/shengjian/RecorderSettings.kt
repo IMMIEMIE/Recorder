@@ -57,6 +57,7 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
     var testedDraft by rememberSaveable { mutableStateOf(false) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var showOverlayDialog by rememberSaveable { mutableStateOf(false) }
+    var showErrorLog by rememberSaveable { mutableStateOf(false) }
 
     fun commitService(explicit: Boolean = false): Boolean {
         val current = controller.ui.value
@@ -79,6 +80,10 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
         controller.clearSettingsFeedback()
     }
     fun leave() { if (commitService()) onBack() else discard = true }
+    if (showErrorLog) {
+        ErrorLogScreen(controller.errorLog, onBack = { showErrorLog = false })
+        return
+    }
     BackHandler { leave() }
     val owner = LocalLifecycleOwner.current
     val commitOnStop by rememberUpdatedState { commitService() }
@@ -92,6 +97,7 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
     val activity = context.findComponentActivity()
     val interfaceLanguage by AppLocale.language.collectAsStateWithLifecycle()
     val recording = ui.session.state != SessionState.IDLE
+    val errorLogCount by controller.errorLog.count.collectAsStateWithLifecycle()
     SettingsLayout(back = ::leave, recording = recording, service = {
         if (recording) {
             Text(stringResource(R.string.dialogue_service_locked), style = Design.caption, color = LocalStatusColors.current.recording)
@@ -157,6 +163,8 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
             onToggleFloatingSubtitle = controller::setFloatingSubtitleEnabled,
             onRequestOverlayPermission = { showOverlayDialog = true },
             onToggleFloatingBilingual = controller::setFloatingBilingual,
+            errorLogCount = errorLogCount,
+            onOpenErrorLog = { showErrorLog = true },
             interfaceLanguage = interfaceLanguage,
             onSelectInterfaceLanguage = { selected ->
                 if (selected != interfaceLanguage && activity != null) {
@@ -393,6 +401,8 @@ internal fun PreferenceGroups(
     onToggleFloatingSubtitle: (Boolean) -> Unit = {},
     onRequestOverlayPermission: () -> Unit = {},
     onToggleFloatingBilingual: (Boolean) -> Unit = {},
+    errorLogCount: Int = 0,
+    onOpenErrorLog: () -> Unit = {},
     interfaceLanguage: InterfaceLanguage = InterfaceLanguage.SYSTEM,
     onSelectInterfaceLanguage: (InterfaceLanguage) -> Unit = {},
     dialogueTargets: (@Composable () -> Unit)? = null,
@@ -562,6 +572,26 @@ internal fun PreferenceGroups(
             value = options.saveSessions,
             enabled = enabled,
         ) { value -> onOptions { it.copy(saveSessions = value) } }
+    }
+
+    // Diagnostics: the local error log.
+    SettingsCard {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(Design.radiusInput))
+                .clickable(onClick = onOpenErrorLog)
+                .heightIn(min = 48.dp)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(R.string.error_log_title), style = Design.source, color = colors.onSurface)
+                Text(stringResource(R.string.error_log_note), style = Design.caption, color = colors.onSurfaceVariant)
+            }
+            Text(stringResource(R.string.error_log_count, errorLogCount), style = Design.caption, color = colors.onSurfaceVariant)
+        }
     }
 
     // Group 4: Danger zone card (visually separated)

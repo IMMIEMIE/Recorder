@@ -357,4 +357,23 @@
     <string name="service_copy_ai_prompt">AI-க்கான தூண்டலை நகலெடு</string>
     <string name="service_ai_prompt_clipboard">அமைப்புத் தூண்டல்</string>
     <string name="speech_unsupported_soniox">Soniox வசனங்களை மட்டுமே தரும், மேகக் குரல் மொழிபெயர்ப்பு இல்லை; பிற சேவைகளின் குரல் அமைப்பு மாறாது.</string>
+    <string name="error_log_title">பிழைப் பதிவு</string>
+    <string name="error_log_count">%1$d பதிவுகள்</string>
+    <string name="error_log_note">இந்தச் சாதனத்தில் மட்டும் சேமிக்கப்படும், 30 நாட்கள் வைக்கப்படும்</string>
+    <string name="error_log_privacy">இணைப்புச் சோதனை தோல்விகள், அமர்வு இடைநிறுத்தங்கள், ஒலிப் பிடிப்புப் பிழைகள் போன்றவற்றைச் சிக்கலைக் கண்டறியவும் புகாரளிக்கவும் பதிவு செய்கிறது. API விசைகள், அங்கீகாரத் தகவல், முகவரி அளவுருக்கள், ஒலி, எழுத்துப்படி மூலம் மற்றும் மொழிபெயர்ப்பு எதுவும் எழுதப்படாது.</string>
+    <string name="error_log_copy_all">அனைத்தையும் நகலெடு</string>
+    <string name="error_log_clear">அழி…</string>
+    <string name="error_log_empty">பதிவுசெய்யப்பட்ட பிழைகள் இல்லை</string>
+    <string name="error_log_loading">ஏற்றுகிறது…</string>
+    <string name="error_log_clear_title">பிழைப் பதிவை அழிக்கவா?</string>
+    <string name="error_log_clear_confirm">பிழைப் பதிவை அழி</string>
+    <string name="error_log_clear_message">இந்தச் சாதனத்திலிருந்து %1$d பிழைப் பதிவுகளும் நீக்கப்படும். இதைத் திரும்பப் பெற முடியாது.</string>
+    <string name="error_log_copy_one">இந்தப் பதிவை நகலெடு</string>
+    <string name="error_log_category_test">இணைப்புச் சோதனை</string>
+    <string name="error_log_category_session_error">அமர்வுப் பிழை</string>
+    <string name="error_log_category_interrupted">அமர்வு இடைநின்றது</string>
+    <string name="error_log_category_audio">ஒலிப் பிடிப்பு</string>
+    <string name="error_log_category_engine">உள்ளூர் இயந்திரம்</string>
+    <string name="error_log_export">கோப்பாக ஏற்றுமதி</string>
+    <string name="error_log_share">பகிர்</string>
 </resources>

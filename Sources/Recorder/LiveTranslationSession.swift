@@ -24,9 +24,30 @@ enum LiveTranslationSessionEvent {
     case untranslatedAudio(startSample: Int, endSample: Int)
 }
 
+/// Transport facts about why a cloud connection ended, for the local error log only (docs/ERROR-LOG.md).
+/// `reason` is raw server or transport text and must go through ErrorLogRedactor before it is stored.
+struct LiveEndDiagnostics: Equatable {
+    var httpStatus: Int?
+    var closeCode: Int?
+    var serviceCode = ""
+    var traceID = ""
+    var reason = ""
+
+    /// The handshake response's status, trace header and the socket's close code and reason.
+    static func socket(_ socket: URLSessionWebSocketTask?) -> LiveEndDiagnostics {
+        let response = socket?.response as? HTTPURLResponse
+        let code = socket?.closeCode.rawValue ?? 0
+        let trace = ["X-Tt-Logid", "X-Request-Id", "X-Dashscope-Request-Id", "X-Goog-Request-Id"]
+            .lazy.compactMap { response?.value(forHTTPHeaderField: $0) }.first ?? ""
+        return LiveEndDiagnostics(httpStatus: response?.statusCode, closeCode: code == 0 ? nil : code, traceID: trace,
+                                  reason: socket?.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? "")
+    }
+}
+
 /// Control and callbacks are main-thread-owned; audio append is safe on the capture queue.
 protocol LiveTranslationSession: AnyObject {
     var endKind: LiveCloudEndKind { get }
+    var endDiagnostics: LiveEndDiagnostics { get }
     var onReady: (() -> Void)? { get set }
     var onEvent: ((LiveTranslationSessionEvent) -> Void)? { get set }
     var onEnd: ((String?) -> Void)? { get set }
@@ -39,6 +60,7 @@ protocol LiveTranslationSession: AnyObject {
 
 extension LiveTranslationSession {
     var endKind: LiveCloudEndKind { .other }
+    var endDiagnostics: LiveEndDiagnostics { .init() }
     func stopAutomaticPlayback() {}
 }
 
@@ -48,6 +70,7 @@ final class QwenLiveTranslationSession: LiveTranslationSession {
     var onEvent: ((LiveTranslationSessionEvent) -> Void)?
     var onEnd: ((String?) -> Void)?
     var endKind: LiveCloudEndKind { client.endKind }
+    var endDiagnostics: LiveEndDiagnostics { client.endDiagnostics }
     private let client: LiveTranslateClient
     private var events = LiveTranslateEvents()
     private var playback = LiveTranslatePlaybackQueue(timing: .streaming)

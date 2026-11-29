@@ -1,0 +1,234 @@
+[
+ {
+  "name": "bearer header",
+  "field": "detail",
+  "input": "handshake failed: Authorization: Bearer sk-live-1234567890abcdef",
+  "secrets": [],
+  "expected": "handshake failed: Authorization: [REDACTED] [REDACTED]"
+ },
+ {
+  "name": "url userinfo and query",
+  "field": "detail",
+  "input": "GET wss://user:pa55word@example.com:8443/v1/realtime?model=qwen&api_key=abc123#frag closed",
+  "secrets": [],
+  "expected": "GET wss://example.com:8443/v1/realtime closed"
+ },
+ {
+  "name": "x-api-key assignment",
+  "field": "detail",
+  "input": "x-api-key=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0 rejected",
+  "secrets": [],
+  "expected": "x-api-key=[REDACTED] rejected"
+ },
+ {
+  "name": "uuid key",
+  "field": "detail",
+  "input": "token expired for key 0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+  "secrets": [],
+  "expected": "token expired for key [REDACTED]"
+ },
+ {
+  "name": "known secret echoed",
+  "field": "detail",
+  "input": "server echoed MySecretKey42 back",
+  "secrets": [
+   "MySecretKey42"
+  ],
+  "expected": "server echoed [REDACTED] back"
+ },
+ {
+  "name": "short secret ignored",
+  "field": "detail",
+  "input": "about abc",
+  "secrets": [
+   "ab"
+  ],
+  "expected": "about abc"
+ },
+ {
+  "name": "gemini api key",
+  "field": "detail",
+  "input": "Gemini rejected AIzaSyA1b2C3d4E5f6G7h8I9j0KlMnOpQrStUv",
+  "secrets": [],
+  "expected": "Gemini rejected [REDACTED]"
+ },
+ {
+  "name": "oauth token",
+  "field": "detail",
+  "input": "oauth ya29.a0AfH6SMBx-token_value.part rejected",
+  "secrets": [],
+  "expected": "oauth [REDACTED] rejected"
+ },
+ {
+  "name": "jwt",
+  "field": "detail",
+  "input": "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abc_DEF-123 bad",
+  "secrets": [],
+  "expected": "jwt [REDACTED] bad"
+ },
+ {
+  "name": "hex access key",
+  "field": "detail",
+  "input": "access key 3fa85f6457174562b3fc2c963f66afa6 denied",
+  "secrets": [],
+  "expected": "access key [REDACTED] denied"
+ },
+ {
+  "name": "model id kept",
+  "field": "detail",
+  "input": "model qwen3.8-livetranslate-flash-realtime closed 1008",
+  "secrets": [],
+  "expected": "model qwen3.8-livetranslate-flash-realtime closed 1008"
+ },
+ {
+  "name": "json credentials",
+  "field": "detail",
+  "input": "payload {\"api_key\": \"abc\", \"access_token\":\"xyz\"}",
+  "secrets": [],
+  "expected": "payload {\"api_key\": [REDACTED], \"access_token\":[REDACTED]}"
+ },
+ {
+  "name": "password query",
+  "field": "detail",
+  "input": "password=hunter2&user=bob",
+  "secrets": [],
+  "expected": "password=[REDACTED]&user=bob"
+ },
+ {
+  "name": "lowercase bearer",
+  "field": "detail",
+  "input": "bearer abc.def-ghi",
+  "secrets": [],
+  "expected": "bearer [REDACTED]"
+ },
+ {
+  "name": "chinese adjacency",
+  "field": "detail",
+  "input": "密钥sk-abcdefgh12345678无效",
+  "secrets": [],
+  "expected": "密钥[REDACTED]无效"
+ },
+ {
+  "name": "url in chinese text",
+  "field": "detail",
+  "input": "连接 wss://a.example.com/x?token=1 失败",
+  "secrets": [],
+  "expected": "连接 wss://a.example.com/x 失败"
+ },
+ {
+  "name": "already redacted",
+  "field": "detail",
+  "input": "api_key=[REDACTED] Bearer [REDACTED]",
+  "secrets": [],
+  "expected": "api_key=[REDACTED] Bearer [REDACTED]"
+ },
+ {
+  "name": "control characters",
+  "field": "detail",
+  "input": "line1\nline2\tend\u0007",
+  "secrets": [],
+  "expected": "line1 line2 end"
+ },
+ {
+  "name": "localized message kept",
+  "field": "userMessage",
+  "input": "LiveTranslate API Key 无效或无权访问，请核对密钥、区域和工作空间",
+  "secrets": [],
+  "expected": "LiveTranslate API Key 无效或无权访问，请核对密钥、区域和工作空间"
+ },
+ {
+  "name": "detail truncation",
+  "field": "detail",
+  "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "secrets": [],
+  "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…"
+ },
+ {
+  "name": "code point truncation",
+  "field": "userMessage",
+  "input": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+  "secrets": [],
+  "expected": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…"
+ },
+ {
+  "name": "redact before truncation",
+  "field": "userMessage",
+  "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "secrets": [],
+  "expected": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx [REDACTED]"
+ },
+ {
+  "name": "endpoint credentials",
+  "field": "endpoint",
+  "input": "wss://KEY:secret@Maas.QianwenAIapi.com/api-ws/v1/realtime?model=qwen3.8&key=sk-abcdefgh12345",
+  "secrets": [],
+  "expected": "wss://maas.qianwenaiapi.com/api-ws/v1/realtime"
+ },
+ {
+  "name": "endpoint port",
+  "field": "endpoint",
+  "input": " wss://openspeech.bytedance.com:443/api/v4/ast/v2/translate#x ",
+  "secrets": [],
+  "expected": "wss://openspeech.bytedance.com:443/api/v4/ast/v2/translate"
+ },
+ {
+  "name": "endpoint token in path",
+  "field": "endpoint",
+  "input": "wss://example.com/v1/3fa85f6457174562b3fc2c963f66afa6/stream",
+  "secrets": [],
+  "expected": "wss://example.com/v1/[REDACTED]/stream"
+ },
+ {
+  "name": "endpoint secret in path",
+  "field": "endpoint",
+  "input": "wss://example.com/keys/MySecretKey42",
+  "secrets": [
+   "MySecretKey42"
+  ],
+  "expected": "wss://example.com/keys/[REDACTED]"
+ },
+ {
+  "name": "endpoint not a url",
+  "field": "endpoint",
+  "input": "not a url",
+  "secrets": [],
+  "expected": null
+ },
+ {
+  "name": "trace id kept",
+  "field": "traceID",
+  "input": "20261129081530ABCDEF0123456789",
+  "secrets": [],
+  "expected": "20261129081530ABCDEF0123456789"
+ },
+ {
+  "name": "trace id with space dropped",
+  "field": "traceID",
+  "input": "abc def",
+  "secrets": [],
+  "expected": null
+ },
+ {
+  "name": "trace id containing secret dropped",
+  "field": "traceID",
+  "input": "id-MySecretKey42",
+  "secrets": [
+   "MySecretKey42"
+  ],
+  "expected": null
+ },
+ {
+  "name": "trace id too long dropped",
+  "field": "traceID",
+  "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "secrets": [],
+  "expected": null
+ },
+ {
+  "name": "model id field",
+  "field": "modelID",
+  "input": "volc.service_type.10053",
+  "secrets": [],
+  "expected": "volc.service_type.10053"
+ }
+]

@@ -357,4 +357,23 @@
     <string name="service_copy_ai_prompt">AI 用プロンプトをコピー</string>
     <string name="service_ai_prompt_clipboard">設定用プロンプト</string>
     <string name="speech_unsupported_soniox">Soniox は字幕のみで、クラウド訳音声には対応していません。ほかのサービスの訳音声設定はそのまま保持されます。</string>
+    <string name="error_log_title">エラーログ</string>
+    <string name="error_log_count">%1$d 件</string>
+    <string name="error_log_note">この端末にのみ保存、30 日間保持</string>
+    <string name="error_log_privacy">接続テストの失敗、セッションの中断、音声取り込みなどのエラーを記録し、原因の調査や問題の報告に役立てます。API キー、認証情報、アドレスのパラメーター、音声、文字起こしの原文と訳文は書き込まれません。</string>
+    <string name="error_log_copy_all">すべてコピー</string>
+    <string name="error_log_clear">消去…</string>
+    <string name="error_log_empty">エラーの記録はありません</string>
+    <string name="error_log_loading">読み込み中…</string>
+    <string name="error_log_clear_title">エラーログを消去しますか？</string>
+    <string name="error_log_clear_confirm">エラーログを消去</string>
+    <string name="error_log_clear_message">この端末から %1$d 件のエラー記録をすべて削除します。元に戻せません。</string>
+    <string name="error_log_copy_one">この記録をコピー</string>
+    <string name="error_log_category_test">接続テスト</string>
+    <string name="error_log_category_session_error">セッションエラー</string>
+    <string name="error_log_category_interrupted">セッション中断</string>
+    <string name="error_log_category_audio">音声取り込み</string>
+    <string name="error_log_category_engine">ローカルエンジン</string>
+    <string name="error_log_export">ファイルに書き出す</string>
+    <string name="error_log_share">共有</string>
 </resources>

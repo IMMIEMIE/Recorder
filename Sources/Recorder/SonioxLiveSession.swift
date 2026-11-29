@@ -167,6 +167,7 @@ final class SonioxLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
     var onEvent: ((LiveTranslationSessionEvent) -> Void)?
     var onEnd: ((String?) -> Void)?
     private(set) var endKind = LiveCloudEndKind.other
+    private(set) var endDiagnostics = LiveEndDiagnostics()
 
     private enum Outgoing { case text(String), audio(Data) }
 
@@ -237,6 +238,7 @@ final class SonioxLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
         queue.sync {
             self.configuration = configuration
             self.endKind = .other
+            self.endDiagnostics = LiveEndDiagnostics()
             self.pending.removeAll(); self.buffered = 0; self.sending = false
             self.startSent = false; self.ready = false; self.finishing = false; self.closed = false
             self.hasSentAudio = false; self.reducer = SonioxTokenReducer()
@@ -370,6 +372,9 @@ final class SonioxLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
             let code = (json["error_code"] as? NSNumber)?.intValue
             let classified = SonioxProtocol.classifyError(
                 code: code, type: json["error_type"] as? String ?? "", message: json["error_message"] as? String ?? "")
+            endDiagnostics = .socket(socket)
+            endDiagnostics.serviceCode = [code.map(String.init) ?? "", json["error_type"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: ":")
+            endDiagnostics.reason = json["error_message"] as? String ?? ""
             endKind = classified.kind
             flushOpenRow()
             end(classified.message)
@@ -411,6 +416,7 @@ final class SonioxLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
         }
         let status = (socket?.response as? HTTPURLResponse)?.statusCode
         let classified = SonioxProtocol.classifyError(code: status, type: "", message: "")
+        endDiagnostics = .socket(socket); endDiagnostics.closeCode = code
         endKind = classified.kind
         end(classified.message)
     }
@@ -424,6 +430,7 @@ final class SonioxLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
             return
         }
         let classified = SonioxProtocol.classifyError(code: status, type: "", message: "")
+        endDiagnostics = .socket(socket)
         endKind = classified.kind
         end(classified.message)
     }

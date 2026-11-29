@@ -75,6 +75,30 @@ interface SessionPlatform {
 
     /** A monotonic clock in milliseconds, on the same time base as [schedule]; any thread. */
     fun elapsedMs(): Long = System.nanoTime() / 1_000_000
+
+    /** A failure for the local error log (docs/ERROR-LOG.md); called on the session thread. */
+    fun reportError(report: LiveErrorReport) {}
+}
+
+/**
+ * A session failure as the error log needs it: what kind, which service, the message the user saw and the
+ * transport facts. It carries no transcript text, audio or key; the app adds the keys to redact.
+ */
+data class LiveErrorReport(
+    val category: String,
+    val config: LiveTranslateConfig,
+    val message: LiveMessage?,
+    val wire: WireDiagnostics = WireDiagnostics(),
+    val cause: LiveMessage? = null,
+    val attempt: Int? = null,
+    val autoReconnect: Boolean? = null,
+) {
+    companion object {
+        const val TEST_CONNECTION = "test_connection"
+        const val SESSION_ERROR = "session_error"
+        const val SESSION_INTERRUPTED = "session_interrupted"
+        const val AUDIO_ERROR = "audio_error"
+    }
 }
 
 /** One per logical recording controller. The two dialogue sockets draw on the same per-key service quota. */
@@ -241,6 +265,14 @@ class LiveSession(
     private var windowSent = 0L
     private var windowCaptured = 0L
 
+    /** Transport facts of the last connection end, for the next error report only. */
+    private var lastWire = WireDiagnostics()
+
+    private fun report(category: String, message: LiveMessage?, cause: LiveMessage? = null, attempt: Int? = null) {
+        platform.reportError(LiveErrorReport(category, config, message, lastWire, cause, attempt, autoReconnect))
+        lastWire = WireDiagnostics()
+    }
+
     /** Starts a session; the caller has already obtained the microphone permission. */
     fun start(
         config: LiveTranslateConfig, key: String, autoReconnect: Boolean = true,
@@ -254,6 +286,7 @@ class LiveSession(
         attempts = 0
         limits = 0
         lastCause = null
+        lastWire = WireDiagnostics()
         quiet = false
         online = true
         network = null
@@ -262,12 +295,14 @@ class LiveSession(
         if (wait > 0 && !plannedHandoff && !recoverInitial) {
             val err = LiveMessage.CooldownError(seconds(wait))
             update { it.copy(error = err.defaultText, errorMessage = err) }
+            report(LiveErrorReport.SESSION_ERROR, err)
             return
         }
         stopPlayback()
         speechOff = false
         if (wait <= 0) open()?.let { failure ->
             update { it.copy(error = failure.defaultText, errorMessage = failure) }
+            report(LiveErrorReport.SESSION_ERROR, failure)
             return
         }
         // Speech before the connection is ready is kept only for its last second, so do not invite talking yet.
@@ -285,7 +320,7 @@ class LiveSession(
         try {
             platform.sessionActive(true)
         } catch (_: Exception) {
-            end(LiveMessage.ForegroundServiceFailed)
+            end(LiveMessage.ForegroundServiceFailed, LiveErrorReport.AUDIO_ERROR)
             return
         }
         // Capture starts now, not once the session is configured: people speak as soon as they press start,
@@ -530,7 +565,7 @@ class LiveSession(
 
     /** The microphone was taken away (a call, another recorder) or failed. */
     fun captureInterrupted(message: LiveMessage) {
-        if (capturing) end(message)
+        if (capturing) end(message, LiveErrorReport.AUDIO_ERROR)
     }
 
     fun captureInterrupted(message: String) = captureInterrupted(LiveMessage.Raw(message))
@@ -657,7 +692,7 @@ class LiveSession(
                 { message -> platform.post { if (generation == capture) captureInterrupted(message) } },
             )
         } catch (e: Exception) {
-            end((e as? LiveTranslateException)?.liveMessage ?: LiveMessage.MicOpenFailed)
+            end((e as? LiveTranslateException)?.liveMessage ?: LiveMessage.MicOpenFailed, LiveErrorReport.AUDIO_ERROR)
             return
         }
         capturing = true
@@ -948,11 +983,13 @@ class LiveSession(
                 for (pcm in queue.consume(event, events)) {
                     if (speech?.append(pcm) == false) {
                         interruptPlayback(LiveMessage.AudioBacklogStopped)
+                        report(LiveErrorReport.AUDIO_ERROR, LiveMessage.AudioBacklogStopped)
                         break
                     }
                 }
             } catch (e: LiveTranslateException) {
                 interruptPlayback(e.liveMessage)
+                report(LiveErrorReport.AUDIO_ERROR, e.liveMessage)
             }
         }
         // A long connection keeps only its newest rows addressable by ID.
@@ -993,6 +1030,7 @@ class LiveSession(
     }
 
     private fun ended(error: String?, recoverable: Boolean, cause: EndCause) {
+        lastWire = cause.wire
         val limited = recoverable && cause.kind == EndCause.Kind.RATE_LIMITED
         if (limited) limits++
         if (limited && limits <= RATE_LIMIT_DELAYS_MS.size) connectionBudget.limit(platform.elapsedMs() + RATE_LIMIT_DELAYS_MS[limits - 1])
@@ -1074,6 +1112,7 @@ class LiveSession(
 
     /** The connection of a running session is gone: keep capturing and replace it. */
     private fun interrupt(reason: LiveMessage?, cause: LiveMessage? = reason, counted: Boolean = true) {
+        report(LiveErrorReport.SESSION_INTERRUPTED, reason, cause, attempts + 1)
         detach()
         markBreak()
         quiet = false
@@ -1161,6 +1200,7 @@ class LiveSession(
         } catch (_: Exception) {
             stopPlayback()
             update { it.copy(notice = LiveMessage.PlaybackStartFailed.defaultText, noticeMessage = LiveMessage.PlaybackStartFailed) }
+            report(LiveErrorReport.AUDIO_ERROR, LiveMessage.PlaybackStartFailed)
         }
     }
 
@@ -1178,7 +1218,8 @@ class LiveSession(
         }
     }
 
-    private fun end(error: LiveMessage?) {
+    private fun end(error: LiveMessage?, category: String = LiveErrorReport.SESSION_ERROR) {
+        if (error != null) report(category, error, lastCause, attempts.takeIf { it > 0 })
         languageTimer?.cancel()
         drain?.cancel()
         drain = null

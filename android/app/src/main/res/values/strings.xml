@@ -357,4 +357,23 @@
     <string name="service_copy_ai_prompt">Copy Prompt for AI</string>
     <string name="service_ai_prompt_clipboard">Setup prompt</string>
     <string name="speech_unsupported_soniox">Soniox provides subtitles only, with no cloud speech output; your speech setting for the other services is kept.</string>
+    <string name="error_log_title">Error Log</string>
+    <string name="error_log_count">%1$d entries</string>
+    <string name="error_log_note">Stored only on this device, kept for 30 days</string>
+    <string name="error_log_privacy">Records failed connection tests, session interruptions, audio capture errors and similar problems for troubleshooting or bug reports. API keys, credentials, address parameters, audio, transcripts and translations are never written.</string>
+    <string name="error_log_copy_all">Copy All</string>
+    <string name="error_log_clear">Clear…</string>
+    <string name="error_log_empty">No errors recorded</string>
+    <string name="error_log_loading">Loading…</string>
+    <string name="error_log_clear_title">Clear the error log?</string>
+    <string name="error_log_clear_confirm">Clear Error Log</string>
+    <string name="error_log_clear_message">All %1$d error entries will be deleted from this device. This cannot be undone.</string>
+    <string name="error_log_copy_one">Copy This Entry</string>
+    <string name="error_log_category_test">Connection test</string>
+    <string name="error_log_category_session_error">Session error</string>
+    <string name="error_log_category_interrupted">Session interrupted</string>
+    <string name="error_log_category_audio">Audio capture</string>
+    <string name="error_log_category_engine">Local engine</string>
+    <string name="error_log_export">Export File</string>
+    <string name="error_log_share">Share</string>
 </resources>

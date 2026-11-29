@@ -357,4 +357,23 @@
     <string name="service_copy_ai_prompt">复制给 AI 的提示词</string>
     <string name="service_ai_prompt_clipboard">配置提示词</string>
     <string name="speech_unsupported_soniox">Soniox 只提供字幕，不支持云端译音；其他服务的译音设置保持不变。</string>
+    <string name="error_log_title">错误日志</string>
+    <string name="error_log_count">共 %1$d 条</string>
+    <string name="error_log_note">仅存本机，保留 30 天</string>
+    <string name="error_log_privacy">记录测试连接失败、会话中断和音频采集等错误，便于排查或反馈问题。API Key、鉴权信息、地址参数、音频、转写原文和译文都不会写入。</string>
+    <string name="error_log_copy_all">复制全部</string>
+    <string name="error_log_clear">清空…</string>
+    <string name="error_log_empty">暂无错误记录</string>
+    <string name="error_log_loading">正在读取…</string>
+    <string name="error_log_clear_title">清空错误日志？</string>
+    <string name="error_log_clear_confirm">清空错误日志</string>
+    <string name="error_log_clear_message">将从本机删除全部 %1$d 条错误记录，无法撤销。</string>
+    <string name="error_log_copy_one">复制此条</string>
+    <string name="error_log_category_test">测试连接</string>
+    <string name="error_log_category_session_error">会话错误</string>
+    <string name="error_log_category_interrupted">会话中断</string>
+    <string name="error_log_category_audio">音频采集</string>
+    <string name="error_log_category_engine">本地引擎</string>
+    <string name="error_log_export">导出文件</string>
+    <string name="error_log_share">分享</string>
 </resources>

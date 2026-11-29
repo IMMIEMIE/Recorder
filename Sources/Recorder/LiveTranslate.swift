@@ -231,6 +231,7 @@ enum LiveCloudEndKind {
 /// All transport state lives on one serial queue; audio producers only enqueue bounded data.
 final class LiveTranslateClient: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private(set) var endKind = LiveCloudEndKind.other
+    private(set) var endDiagnostics = LiveEndDiagnostics()
     var onSlowService: ((Bool) -> Void)?
     private var windowStart: TimeInterval = 0
     private var windowQueue = 0
@@ -398,6 +399,8 @@ final class LiveTranslateClient: NSObject, URLSessionTaskDelegate, @unchecked Se
                     case "error", "conversation.item.input_audio_transcription.failed":
                         let code = (event["error"] as? [String: Any])?["code"] as? String ?? ""
                         let message = (event["error"] as? [String: Any])?["message"] as? String ?? ""
+                        self.endDiagnostics.serviceCode = code; self.endDiagnostics.reason = type + ": " + message
+                        self.endDiagnostics.traceID = event["request_id"] as? String ?? (event["event_id"] as? String ?? "")
                         self.endKind = .classify(detail: code + " " + message)
                         self.end(self.endKind.message ?? Self.serviceError(code)); return
                     case "response.done":
@@ -414,6 +417,7 @@ final class LiveTranslateClient: NSObject, URLSessionTaskDelegate, @unchecked Se
     private func connectionError() -> String {
         let status = (socket?.response as? HTTPURLResponse)?.statusCode
         let reason = socket?.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        endDiagnostics = .socket(socket)
         endKind = .classify(code: status == 429 ? status : socket?.closeCode.rawValue, detail: reason)
         if let message = endKind.message { return message }
         switch status {

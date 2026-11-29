@@ -27,6 +27,8 @@ data class EndCause(
     val detail: String = "",
     val detailMessage: LiveMessage? = null,
     val errorMessage: LiveMessage? = null,
+    /** Transport facts for the local error log only (docs/ERROR-LOG.md); [WireDiagnostics.reason] is unredacted. */
+    val wire: WireDiagnostics = WireDiagnostics(),
 ) {
     enum class Kind {
         OTHER,
@@ -36,6 +38,25 @@ data class EndCause(
 
         /** The service closed a session that produced no result for 60 s of audio (long silence): just open a new one. */
         NO_RESULT,
+    }
+}
+
+/**
+ * Why a connection ended, as the transport saw it: handshake HTTP status, WebSocket close code, upstream error
+ * code and trace ID, and the raw reason. Only the error log reads it, after redaction; never shown as is.
+ */
+data class WireDiagnostics(
+    val httpStatus: Int? = null,
+    val closeCode: Int? = null,
+    val serviceCode: String = "",
+    val traceId: String = "",
+    val reason: String = "",
+) {
+    companion object {
+        private val TRACE_HEADERS = listOf("X-Tt-Logid", "X-Request-Id", "X-Dashscope-Request-Id", "X-Goog-Request-Id")
+
+        fun traceId(response: Response?): String =
+            TRACE_HEADERS.firstNotNullOfOrNull { response?.header(it) }.orEmpty()
     }
 }
 
@@ -154,6 +175,9 @@ class LiveTranslateClient(
 
     /** The last transport detail, for [EndCause.detail]. */
     private var cause: LiveMessage? = null
+
+    /** Facts for the error log, reported with [EndCause.wire]. */
+    private var wire = WireDiagnostics()
 
     @Volatile private var acceptingAudio = false
 
@@ -296,6 +320,7 @@ class LiveTranslateClient(
                 val error = event.optJSONObject("error")
                 val code = error?.optStringOrNull("code") ?: ""
                 val message = error?.optStringOrNull("message") ?: ""
+                wire = wire.copy(serviceCode = code, reason = "$type: $message", traceId = event.optStringOrNull("event_id").orEmpty())
                 when {
                     isNoResult(message) || isNoResult(code) -> {
                         note(LiveMessage.CauseNoResult)
@@ -343,6 +368,7 @@ class LiveTranslateClient(
     private fun closing(code: Int, reason: String) {
         if (closed) return
         diagnostic("server closing: code=$code")
+        wire = wire.copy(closeCode = code, reason = reason)
         when {
             // First: the service may use 1007 for this too.
             isNoResult(reason) -> {
@@ -376,7 +402,7 @@ class LiveTranslateClient(
         socket = null
         if (notify) {
             val detailMsg = cause ?: if (error != null && recoverable) LiveMessage.CauseDisconnected else null
-            val ended = EndCause(kind, detailMsg?.defaultText.orEmpty(), detailMsg, error)
+            val ended = EndCause(kind, detailMsg?.defaultText.orEmpty(), detailMsg, error, wire)
             callbackExecutor.execute { listener.onEnd(error?.defaultText, recoverable, ended) }
         }
         queue.shutdown()
@@ -390,6 +416,8 @@ class LiveTranslateClient(
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = post { disconnected() }
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             val status = response?.code
+            val trace = WireDiagnostics.traceId(response)
+            val failure = t.javaClass.simpleName
             val detail = "failure: " + t.javaClass.simpleName + (status?.let { " (HTTP $it)" } ?: "")
             response?.close()
             post {
@@ -398,6 +426,7 @@ class LiveTranslateClient(
                     note(if (status != null) LiveMessage.CauseHandshakeFailed(status) else LiveMessage.CauseNetworkFailure(t.javaClass.simpleName))
                 }
                 httpStatus = status
+                if (!closed && wire.httpStatus == null && wire.closeCode == null) wire = wire.copy(httpStatus = status, traceId = trace.ifEmpty { wire.traceId }, reason = failure)
                 disconnected()
             }
         }
