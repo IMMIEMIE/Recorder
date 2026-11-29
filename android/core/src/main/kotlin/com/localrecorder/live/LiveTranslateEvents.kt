@@ -63,6 +63,7 @@ class LiveTranslateEvents {
     private fun Part.updated(event: LiveSessionEvent.Text) = when {
         event.final -> Part(event.value, done = true)
         done -> this
+        event.replace -> Part(event.value)
         else -> Part(text + event.value)
     }
 

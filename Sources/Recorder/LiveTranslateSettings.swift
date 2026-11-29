@@ -59,8 +59,14 @@ struct LiveTranslateSettingsView: View {
                     Text(model.liveLanguage == "zh" ? "英语语音 → 中文译文" : "中文语音 → 英文译文")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Toggle("播放译音", isOn: $model.liveAudioOutput).toggleStyle(.switch)
-                if model.liveAudioOutput {
+                let speechSupported = local || model.liveProfile.supportsSpeechOutput
+                Toggle("播放译音", isOn: speechSupported ? $model.liveAudioOutput : .constant(false)).toggleStyle(.switch)
+                    .disabled(!speechSupported)
+                if !speechSupported {
+                    Text("Soniox 只提供字幕，不支持云端译音；其他服务的译音设置保持不变。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if model.liveAudioOutput && speechSupported {
                     Picker("播放时机", selection: $model.livePlaybackTiming) {
                         ForEach(LiveTranslatePlaybackTiming.allCases, id: \.self) { Text(LocalizedStringKey($0.title)).tag($0) }
                     }

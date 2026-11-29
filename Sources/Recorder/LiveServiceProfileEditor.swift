@@ -11,7 +11,7 @@ struct LiveServiceProfileEditor: View {
         let currentHasKey = model.hasLiveKey(for: model.liveProfile)
 
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                 ForEach(profiles) { item in
                     let selected = item.id == model.liveProfile.id
                     let configured = selected ? currentHasKey : model.hasLiveKey(for: item)
@@ -65,6 +65,10 @@ struct LiveServiceProfileEditor: View {
                 }
             }
 
+            LiveServiceGuideView(profile: model.liveProfile)
+                .id("guide-" + model.liveProfile.id)
+                .transition(.opacity)
+
             VStack(alignment: .leading, spacing: 12) {
                 LabeledContent("专用 API Key") {
                     SecureField(
@@ -86,6 +90,66 @@ struct LiveServiceProfileEditor: View {
     }
 }
 
+/// Capability tags, a one-line summary, the official guide link and the "copy prompt for AI" button
+/// of the selected built-in service. The prompt is a static template; no saved key is ever included.
+struct LiveServiceGuideView: View {
+    let profile: LiveServiceProfile
+    @ObservedObject private var interface = InterfaceLanguageSettings.shared
+    @State private var copied = false
+
+    var body: some View {
+        let guide = LiveServiceGuide.forProfile(profile)
+        VStack(alignment: .leading, spacing: 8) {
+            // Long locales (German, Tamil) stack the tags rather than clip them.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { tags(guide) }
+                VStack(alignment: .leading, spacing: 4) { tags(guide) }
+            }
+            Text(LocalizedStringKey(guide.summary))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 14) {
+                Link(destination: guide.guideURL) {
+                    Label("查看对接指南", systemImage: "arrow.up.right.square")
+                }
+                .font(.caption)
+                .help(guide.guideURL.absoluteString)
+                Button {
+                    let text = guide.prompt(serviceName: profile.name) { interface.string($0) }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    copied = true
+                } label: {
+                    Label(copied ? "已复制" : "复制给 AI 的提示词", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                .help("复制一段配置提示词，粘贴给任意 AI 助手获取分步开通与填写指导；不含你的密钥。")
+            }
+        }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            copied = false
+        }
+    }
+
+    @ViewBuilder private func tags(_ guide: LiveServiceGuide) -> some View {
+        ForEach(guide.tags, id: \.self) { tag in
+            Text(LocalizedStringKey(tag))
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(DesignTokens.onSurfaceVariant)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(DesignTokens.surfaceContainerLow))
+                .overlay(Capsule().strokeBorder(DesignTokens.outlineVariant, lineWidth: 1))
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+}
+
 struct LiveServiceAdvancedSettings: View {
     @ObservedObject var model: AppModel
     @State private var expanded = false
@@ -95,6 +159,7 @@ struct LiveServiceAdvancedSettings: View {
         let isGeminiLive = model.liveProfile.isGeminiLive
         let endpointPlaceholder = isVolcAst
             ? LiveServiceProfile.volcAstDefaultEndpoint
+            : model.liveProfile.isSoniox ? LiveServiceProfile.sonioxDefaultEndpoint
             : (isGeminiLive ? "wss://generativelanguage.googleapis.com/ws/…" : "wss://…/api-ws/v1/realtime")
 
         DisclosureGroup("高级设置", isExpanded: $expanded) {
@@ -119,7 +184,7 @@ struct LiveServiceAdvancedSettings: View {
                     Text("默认仅填写专用 API Key（X-Api-Key）。如使用旧版火山语音双凭证，请在此填写 App Key 并在 API Key 栏填写 Access Key。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                } else if !isGeminiLive {
+                } else if !isGeminiLive && !model.liveProfile.isSoniox {
                     Picker("断句方式", selection: $model.liveProfile.turnDetection) {
                         Text("静音检测").tag("server_vad")
                         Text("说话人检测").tag("speaker_detection")

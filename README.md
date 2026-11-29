@@ -146,6 +146,8 @@ Targets are Simplified Chinese, Traditional Chinese, English, Japanese, Korean, 
 
 在**设置 → LiveTranslate**关闭本地模型开关，填写专用 API Key，选择目标语言，点击**保存**和**测试连接**，然后开启主开关。返回主窗口选择音源并开始转写，无需下载识别或翻译模型。
 
+- 内置四个云端服务：Qwen LiveTranslate、Gemini Live、Seed-LiveInterpret 2.0 和极速档 Soniox（定稿约 0.3 秒，只提供字幕，不支持译音）。每张服务卡片标注档位、延迟、适用网络和译音能力，提供「查看对接指南」和「复制给 AI 的提示词」（按界面语言生成，不含密钥）。各服务的开通步骤、需要填写的项目和协议要点见 [docs/PROVIDERS.md](docs/PROVIDERS.md)。
+
 - Qwen 预设模型为 `qwen3.8-livetranslate-flash-realtime`；默认地址为 `wss://maas.qianwenaiapi.com/api-ws/v1/realtime`。也可填写账户对应的工作空间 WSS 地址，例如 `wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime`；密钥须与地址所属区域和工作空间匹配。
 - 点「新建」填写名称、WSS 地址和模型 ID。服务需兼容 Qwen LiveTranslate 3.8。可在同一地址保存多个模型，共用该地址的密钥。点击「保存」后可在「服务配置」中直接切换。测试草稿会等待服务确认语言、输出方式和译音格式。
 - 「断句和上行音频」可选静音检测或说话人检测。默认使用 PCM16 单声道 16 kHz，静音阈值 0.5、时长 1000 毫秒。运行 `PROBE_PROFILE="配置名称" PROBE_SESSION=1 scripts/probe_livetranslate.sh` 可以用该配置测量握手和字幕延迟。也可从此处复制配置到 JSON 文件，使用 `PROBE_CONFIG=文件路径` 运行同一探针。

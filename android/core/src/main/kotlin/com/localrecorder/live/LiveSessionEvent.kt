@@ -6,8 +6,12 @@ sealed interface LiveSessionEvent {
     data class Link(val source: String, val output: String, override val eventID: String?) : LiveSessionEvent
     data class SpeechStart(val source: String, val milliseconds: Int, override val eventID: String?) : LiveSessionEvent
     data class SpeechEnd(val milliseconds: Int, override val eventID: String?, val source: String? = null) : LiveSessionEvent
+    /**
+     * Non-final text is a delta appended to the item, unless [replace]: then it is the item's whole current text
+     * (Soniox rewrites its non-final tokens on every response). Final text is always the whole text.
+     */
     data class Text(val item: String, val value: String, val source: Boolean, val final: Boolean,
-                    override val eventID: String?) : LiveSessionEvent
+                    override val eventID: String?, val replace: Boolean = false) : LiveSessionEvent
     /** Null samples on a non-final packet indicate a malformed audio payload. Subtitles can continue. */
     data class Audio(val item: String?, val samples: ByteArray?, val final: Boolean,
                      override val eventID: String?) : LiveSessionEvent

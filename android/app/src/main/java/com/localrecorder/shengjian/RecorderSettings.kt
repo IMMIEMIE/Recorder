@@ -289,6 +289,7 @@ internal fun ServiceFields(
         enabled = !testing && !recording,
         onSelect = onSelect,
     )
+    LiveServiceGuidePanel(profile)
     Column(Modifier.fillMaxWidth()) {
         OutlinedTextField(
             value = key,
@@ -437,15 +438,17 @@ internal fun PreferenceGroups(
 
         HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.7f))
 
+        // A text-only service (Soniox) keeps the saved preference for the others but cannot play speech.
+        val speechSupported = config.profile.supportsSpeechOutput
         SettingSwitch(
             label = stringResource(R.string.play_translation),
-            subtitle = stringResource(R.string.headphones_brief),
-            value = config.audioOutput,
-            enabled = enabled,
+            subtitle = stringResource(if (speechSupported) R.string.headphones_brief else R.string.speech_unsupported_soniox),
+            value = config.audioOutput && speechSupported,
+            enabled = enabled && speechSupported,
         ) { value -> onConfig { it.copy(audioOutput = value) } }
 
         AnimatedVisibility(
-            visible = config.audioOutput,
+            visible = config.audioOutput && speechSupported,
             enter = expandVertically(tween(220)) + fadeIn(tween(180)),
             exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
         ) {

@@ -35,6 +35,13 @@ struct LiveTranslateConfiguration: Codable, Equatable {
     var cloudPreferences = LiveTranslatePreferences()
     var localPreferences = LiveTranslatePreferences()
     var outputModalities: [String] { audioOutput ? ["text", "audio"] : ["text"] }
+    /// The saved preference applies only where the selected service can produce translated speech.
+    var speechOutputActive: Bool { audioOutput && (provider == .hyLocal || profile.supportsSpeechOutput) }
+    func withProviderCapabilities() -> Self {
+        var result = self
+        if !speechOutputActive { result.audioOutput = false }
+        return result
+    }
     var supportedLanguages: [(String, String)] { provider == .hyLocal ? [("zh", "中文"), ("en", "English")] : Self.languages }
     var modelName: String { provider == .hyLocal ? "Hy-SimulMT Interleave Q4_K_M" : profile.name }
     enum CodingKeys: String, CodingKey { case enabled, provider, catalog, language, audioOutput, volume, playbackTiming, cloudPreferences, localPreferences }
@@ -81,7 +88,7 @@ struct LiveTranslateConfiguration: Codable, Equatable {
               Self.languages.contains(where: { $0.0 == language }) else {
             throw AIError.message("请填写有效的 WSS 实时服务地址，并选择支持的目标语言")
         }
-        if profile.isGeminiLive || profile.isVolcAst {
+        if profile.isGeminiLive || profile.isVolcAst || profile.isSoniox {
             guard parts.query == nil else {
                 throw AIError.message("请填写有效的 WSS 实时服务地址，并选择支持的目标语言")
             }
