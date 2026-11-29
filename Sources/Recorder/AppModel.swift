@@ -1734,7 +1734,8 @@ extension AppModel {
     func recordLiveError(_ category: String, configuration: LiveTranslateConfiguration, message: String,
                          diagnostics: LiveEndDiagnostics = .init(), detail: String = "", draftKey: String = "") {
         var event = ErrorLogEvent(category: category)
-        var params = ["targetLanguage": configuration.language, "audioOutput": String(configuration.audioOutput),
+        let speechOutput = configuration.speechOutputActive
+        var params = ["targetLanguage": configuration.language, "audioOutput": String(speechOutput),
                       "audioSource": audioSource]
         if configuration.provider == .hyLocal {
             event.profileID = "hy-local"; event.protocolID = "hy-simulmt"; event.authMode = "none"
@@ -1748,7 +1749,7 @@ extension AppModel {
             if profile.isVolcAst {
                 event.authMode = "x-api-key"
                 if !profile.sourceLanguage.isEmpty { params["sourceLanguage"] = profile.sourceLanguage }
-                params["mode"] = configuration.audioOutput ? "s2s" : "s2t"
+                params["mode"] = speechOutput ? "s2s" : "s2t"
             } else if profile.isGeminiLive {
                 let url = try? configuration.url(allowLocalhost: liveAllowLocalhost)
                 event.authMode = url.map { GeminiLiveProtocol.usesBearerAuth(url: $0, key: draft.isEmpty ? key : draft) } == true
@@ -1757,7 +1758,7 @@ extension AppModel {
                 event.authMode = "authorization-bearer"
             }
         }
-        if configuration.audioOutput { params["playbackTiming"] = configuration.playbackTiming.rawValue }
+        if speechOutput { params["playbackTiming"] = configuration.playbackTiming.rawValue }
         event.sessionParams = params
         event.httpStatus = diagnostics.httpStatus; event.wsCloseCode = diagnostics.closeCode
         event.serviceCode = diagnostics.serviceCode; event.traceID = diagnostics.traceID

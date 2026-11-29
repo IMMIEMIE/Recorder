@@ -738,9 +738,14 @@ private fun TranscriptScreen(
                 setLanguages = controller::setDialogueLanguages,
                 record = toggleRecording,
                 exit = exit,
-                onSpeech = { controller.saveSettings(ui.config.copy(audioOutput = !ui.config.audioOutput), "", ui.options) },
+                onSpeech = {
+                    if (ui.config.profile.supportsSpeechOutput) {
+                        controller.saveSettings(ui.config.copy(audioOutput = !ui.config.audioOutput), "", ui.options)
+                    }
+                },
                 stopPlayback = controller::stopPlayback,
                 settings = onSettings,
+                speechSupported = ui.config.profile.supportsSpeechOutput,
             )
         } else {
             val colors = MaterialTheme.colorScheme
@@ -846,16 +851,19 @@ private fun TranscriptScreen(
                             audioOutput = ui.config.audioOutput,
                             audioEnabled = session.state != SessionState.FINISHING,
                             onToggleAudio = { enabled ->
-                                controller.saveSettings(ui.config.copy(audioOutput = enabled), "", ui.options)
+                                if (ui.config.profile.supportsSpeechOutput) {
+                                    controller.saveSettings(ui.config.copy(audioOutput = enabled), "", ui.options)
+                                }
                             },
                             playing = session.playing,
-                            onStopPlayback = if (session.playing) controller::stopPlayback else null,
+                            onStopPlayback = if (ui.config.profile.supportsSpeechOutput && session.playing) controller::stopPlayback else null,
                             active = active,
                             primaryLabel = primaryLabel,
                             primaryEnabled = startEnabled,
                             onPrimaryClick = toggleRecording,
                             returnToRecording = if (active && !ui.viewingRecording) ({ controller.select(ui.recordingId) }) else null,
                             idlePrimaryIcon = idleIcon,
+                            speechSupported = ui.config.profile.supportsSpeechOutput,
                         )
                     }
                 },

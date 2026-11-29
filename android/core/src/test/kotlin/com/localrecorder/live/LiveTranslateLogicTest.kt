@@ -69,6 +69,50 @@ class LiveTranslateLogicTest {
     }
 
     @Test
+    fun speechOutputActiveRespectsProviderCapabilitiesAcrossProfileSwitchesAndJson() {
+        val qwen = LiveTranslateConfig(
+            catalog = LiveServiceCatalog.defaults(),
+            language = "en",
+            audioOutput = true,
+            volume = 0.65f,
+            playbackTiming = PlaybackTiming.AFTER_FINAL,
+        )
+        assertTrue(qwen.profile.supportsSpeechOutput)
+        assertTrue(qwen.audioOutput)
+        assertTrue(qwen.speechOutputActive)
+        assertTrue(qwen.withProviderCapabilities().audioOutput)
+
+        // Switching to text-only Soniox suppresses effective speech output while preserving the saved preference.
+        val soniox = qwen.copy(catalog = qwen.catalog.select(LiveServiceProfile.SONIOX_DEFAULT_ID))
+        assertTrue(soniox.profile.isSoniox)
+        assertFalse(soniox.profile.supportsSpeechOutput)
+        assertTrue("raw saved preference remains enabled", soniox.audioOutput)
+        assertFalse("effective speech output is inactive on Soniox", soniox.speechOutputActive)
+        assertFalse("session config disables speech output for Soniox", soniox.withProviderCapabilities().audioOutput)
+
+        // JSON persistence preserves the user's audioOutput preference under Soniox without activating speech.
+        val reloaded = LiveTranslateConfig.fromJson(soniox.toJson())
+        assertEquals(soniox, reloaded)
+        assertTrue(reloaded.profile.isSoniox)
+        assertTrue(reloaded.audioOutput)
+        assertFalse(reloaded.speechOutputActive)
+        assertFalse(reloaded.withProviderCapabilities().audioOutput)
+
+        // Switching back to any speech-capable service restores speechOutputActive without re-enabling manually.
+        for (slotID in listOf(
+            LiveServiceProfile.QWEN_DEFAULT_ID,
+            LiveServiceProfile.GEMINI_DEFAULT_ID,
+            LiveServiceProfile.VOLC_AST_DEFAULT_ID,
+        )) {
+            val restored = reloaded.copy(catalog = reloaded.catalog.select(slotID))
+            assertTrue("$slotID supports speech", restored.profile.supportsSpeechOutput)
+            assertTrue("$slotID keeps saved audioOutput", restored.audioOutput)
+            assertTrue("$slotID restores speechOutputActive", restored.speechOutputActive)
+            assertTrue("$slotID keeps audioOutput after capability clamp", restored.withProviderCapabilities().audioOutput)
+        }
+    }
+
+    @Test
     fun audioDecoder() {
         val decoder = LiveTranslateAudioDecoder()
         assertNull("partial PCM sample buffered", decoder.consume(audioEvent("one", bytes(0))))

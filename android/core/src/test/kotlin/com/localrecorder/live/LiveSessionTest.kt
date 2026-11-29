@@ -229,6 +229,32 @@ class LiveSessionTest {
     }
 
     @Test
+    fun midSessionSwitchToSonioxStopsPlaybackAndSwitchBackToSpeechCapableServiceResumesIt() {
+        val device = Device()
+        val qwenConfig = LiveTranslateConfig(catalog = LiveServiceCatalog.defaults(), audioOutput = true)
+        device.record(qwenConfig)
+        assertTrue(device.transport.config!!.audioOutput)
+        assertTrue(device.session.snapshot.playing)
+        assertEquals(1, device.speeches.size)
+
+        val sonioxConfig = qwenConfig.copy(catalog = qwenConfig.catalog.select(LiveServiceProfile.SONIOX_DEFAULT_ID))
+        assertTrue(device.session.switchProfile(sonioxConfig, "mock-only"))
+        device.advance(0)
+        device.transport.listener.onReady()
+        assertFalse(device.transport.config!!.audioOutput)
+        assertFalse(device.session.snapshot.playing)
+        assertEquals(1, device.speeches.size)
+
+        val geminiConfig = sonioxConfig.copy(catalog = sonioxConfig.catalog.select(LiveServiceProfile.GEMINI_DEFAULT_ID))
+        assertTrue(device.session.switchProfile(geminiConfig, "mock-only"))
+        device.advance(0)
+        device.transport.listener.onReady()
+        assertTrue(device.transport.config!!.audioOutput)
+        assertTrue(device.session.snapshot.playing)
+        assertEquals(2, device.speeches.size)
+    }
+
+    @Test
     fun hotLanguageSwitchCoalescesAndKeepsOldUtteranceInTheConfirmedLanguage() {
         val device = Device()
         device.record()

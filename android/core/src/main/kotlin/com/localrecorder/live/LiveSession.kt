@@ -472,7 +472,14 @@ class LiveSession(
         debounceComplete = false
         firstSwitchRow = null
         detach()
-        config = next.withProviderCapabilities()
+        val effective = next.withProviderCapabilities()
+        if (!effective.audioOutput) {
+            playback = null
+            speech?.stop()
+            speech = null
+            if (snapshot.playing) update { it.copy(playing = false) }
+        }
+        config = effective
         key = credential
         quiet = false
         val switchCause = LiveMessage.CauseProfileSwitch(next.profile.name)

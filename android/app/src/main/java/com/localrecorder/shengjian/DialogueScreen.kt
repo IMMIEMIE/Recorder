@@ -88,6 +88,7 @@ internal fun DialogueScreen(
     onSpeech: () -> Unit,
     stopPlayback: () -> Unit,
     settings: () -> Unit,
+    speechSupported: Boolean = true,
     listA: LazyListState = rememberLazyListState(),
     listB: LazyListState = rememberLazyListState(),
 ) {
@@ -208,22 +209,24 @@ internal fun DialogueScreen(
                         )
                     }
 
-                    // Direct translated audio toggle elevated onto the center bar
-                    val speechBg = if (speech) colors.primaryContainer else Color.Transparent
-                    val speechFg = if (speech) colors.onPrimaryContainer else colors.onSurfaceVariant
-                    IconButton(
-                        onClick = onSpeech,
-                        enabled = canEdit,
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .clip(CircleShape)
-                            .background(speechBg),
-                    ) {
-                        Glyph(
-                            if (speech) R.drawable.ic_volume_up else R.drawable.ic_volume_off,
-                            Modifier.size(20.dp),
-                            tint = if (canEdit) speechFg else speechFg.copy(alpha = 0.38f),
-                        )
+                    if (speechSupported) {
+                        // Direct translated audio toggle elevated onto the center bar
+                        val speechBg = if (speech) colors.primaryContainer else Color.Transparent
+                        val speechFg = if (speech) colors.onPrimaryContainer else colors.onSurfaceVariant
+                        IconButton(
+                            onClick = onSpeech,
+                            enabled = canEdit,
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(CircleShape)
+                                .background(speechBg),
+                        ) {
+                            Glyph(
+                                if (speech) R.drawable.ic_volume_up else R.drawable.ic_volume_off,
+                                Modifier.size(20.dp),
+                                tint = if (canEdit) speechFg else speechFg.copy(alpha = 0.38f),
+                            )
+                        }
                     }
 
                     val rotateBg = if (facing) colors.secondaryContainer else Color.Transparent
@@ -245,17 +248,19 @@ internal fun DialogueScreen(
                     Box {
                         Tool(R.drawable.ic_more_vert, stringResource(R.string.more_actions), true, colors.onSurfaceVariant) { menu = true }
                         DropdownMenu(menu, { menu = false }) {
-                            if (playing) {
+                            if (speechSupported && playing) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.stop_audio)) },
                                     onClick = { menu = false; stopPlayback() },
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(if (speech) R.string.dialogue_speech_off else R.string.dialogue_speech_on)) },
-                                enabled = canEdit,
-                                onClick = { menu = false; onSpeech() },
-                            )
+                            if (speechSupported) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(if (speech) R.string.dialogue_speech_off else R.string.dialogue_speech_on)) },
+                                    enabled = canEdit,
+                                    onClick = { menu = false; onSpeech() },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.settings)) },
                                 onClick = { menu = false; settings() },

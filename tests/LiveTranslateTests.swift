@@ -1817,6 +1817,31 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         let soniox = try await run(LiveServiceProfile.sonioxDefault().with(endpoint: sonioxBase + "/unauthorized"))
         try check(soniox.service?.protocolID == "soniox-rt" && soniox.httpStatus == 401 && soniox.authMode == "authorization-bearer", "Soniox diagnostics")
 
+        // A text-only Soniox draft rejection with saved audioOutput=true still logs audioOutput=false and omits playbackTiming.
+        do {
+            let suite = "recorder.error-log.soniox-draft.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            var config = LiveTranslateConfiguration(enabled: true, language: "en", audioOutput: true, playbackTiming: .afterFinal)
+            config.catalog.use(LiveServiceProfile.sonioxDefault().with(endpoint: sonioxBase + "/ok"))
+            try config.save(defaults: defaults, allowLocalhost: true)
+            let before = log.readEntriesNow().count
+            let app = AppModel(defaults: defaults, integrateSystem: false, liveAllowLocalhost: true,
+                               liveClientFactory: { LiveTranslateClient(allowLocalhost: true) },
+                               liveKeyReader: { key(for: $0) }, errorLog: log)
+            defer { app.shutdown() }
+            app.liveEndpoint = "https://invalid.example.com/not-wss"
+            app.testLiveConnection()
+            log.flush()
+            let entries = log.readEntriesNow()
+            try check(entries.count == before + 1, "Soniox draft rejection recorded one entry")
+            let rejected = entries[0]
+            try check(rejected.service?.protocolID == "soniox-rt"
+                      && rejected.sessionParams?["audioOutput"] == "false"
+                      && rejected.sessionParams?["playbackTiming"] == nil,
+                      "Soniox draft rejection reports audioOutput=false without playbackTiming: \(rejected.sessionParams ?? [:])")
+        }
+
         let files = try FileManager.default.contentsOfDirectory(at: logRoot.appendingPathComponent("logs"), includingPropertiesForKeys: nil)
         let raw = try files.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
         let copied = ErrorLogEntry.report(log.readEntriesNow())

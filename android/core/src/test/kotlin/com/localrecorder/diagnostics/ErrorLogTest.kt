@@ -1,5 +1,11 @@
 package com.localrecorder.diagnostics
 
+import com.localrecorder.live.LiveErrorReport
+import com.localrecorder.live.LiveMessage
+import com.localrecorder.live.LiveServiceCatalog
+import com.localrecorder.live.LiveServiceProfile
+import com.localrecorder.live.LiveTranslateConfig
+import com.localrecorder.live.PlaybackTiming
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -185,5 +191,42 @@ class ErrorLogTest {
         assertEquals("2026-11-29T23:59:59.999Z", json.getString("timestamp"))
         assertEquals("Android", json.getString("platform"))
         assertEquals(listOf("session_error", "audio_error"), store.entries().map { it.category })
+    }
+
+    @Test
+    fun liveErrorEventsUseEffectiveSpeechCapability() {
+        val sonioxConfig = LiveTranslateConfig(
+            catalog = LiveServiceCatalog(LiveServiceProfile.sonioxDefault()),
+            language = "en",
+            audioOutput = true,
+            playbackTiming = PlaybackTiming.AFTER_FINAL,
+        )
+        val sonioxEvent = LiveErrorEvents.event(
+            report = LiveErrorReport(LiveErrorReport.TEST_CONNECTION, sonioxConfig, LiveMessage.InvalidEndpointOrLanguage),
+            userMessage = "invalid",
+            causeText = "draft rejected",
+            secrets = emptyList(),
+            audioSource = "microphone",
+        )
+        assertEquals("false", sonioxEvent.sessionParams["audioOutput"])
+        assertNull("Soniox must not log playbackTiming", sonioxEvent.sessionParams["playbackTiming"])
+        assertEquals("soniox-rt", sonioxEvent.protocolID)
+
+        val seedConfig = LiveTranslateConfig(
+            catalog = LiveServiceCatalog(LiveServiceProfile.seedLiveInterpret()),
+            language = "en",
+            audioOutput = true,
+            playbackTiming = PlaybackTiming.AFTER_FINAL,
+        )
+        val seedEvent = LiveErrorEvents.event(
+            report = LiveErrorReport(LiveErrorReport.TEST_CONNECTION, seedConfig, LiveMessage.AuthError),
+            userMessage = "auth failed",
+            causeText = "",
+            secrets = emptyList(),
+            audioSource = "microphone",
+        )
+        assertEquals("true", seedEvent.sessionParams["audioOutput"])
+        assertEquals("afterFinal", seedEvent.sessionParams["playbackTiming"])
+        assertEquals("s2s", seedEvent.sessionParams["mode"])
     }
 }
