@@ -11,6 +11,21 @@ from urllib.parse import urlsplit
 
 
 dropped = set()
+ALLOWED_BCP47_TARGETS = {'zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'ru'}
+
+
+def is_dedicated_translate_model(model):
+    return 'live-translate' in model.lower()
+
+
+def requires_audio_modality(model):
+    lower = model.lower()
+    return (
+        is_dedicated_translate_model(lower)
+        or 'native-audio' in lower
+        or '3.8-live' in lower
+        or '3.1-flash-live' in lower
+    )
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -116,17 +131,36 @@ class Handler(BaseHTTPRequestHandler):
             setup = first['setup']
             model = setup.get('model', '')
             assert model.startswith('models/') or model.startswith('projects/'), f'bad model: {model}'
-            modalities = setup.get('generationConfig', {}).get('responseModalities', [])
+            gen_config = setup.get('generationConfig')
+            assert isinstance(gen_config, dict), f'missing generationConfig: {setup}'
+            modalities = gen_config.get('responseModalities', [])
             assert modalities in (['AUDIO'], ['TEXT']), f'bad modalities: {modalities}'
             audio_modality = 'AUDIO' in modalities
-            if 'native-audio' in model.lower() and not audio_modality:
+            if requires_audio_modality(model) and not audio_modality:
                 self.close(1007, 'Cannot extract voices from a non-audio request')
                 return
             assert 'inputAudioTranscription' in setup
             if audio_modality:
                 assert 'outputAudioTranscription' in setup
-            parts = setup.get('systemInstruction', {}).get('parts', [])
-            assert parts and parts[0].get('text')
+
+            if is_dedicated_translate_model(model):
+                assert 'translationConfig' not in setup, 'translationConfig must live under setup.generationConfig'
+                assert 'systemInstruction' not in setup, 'dedicated live-translate setup must omit conflicting systemInstruction'
+                tc = gen_config.get('translationConfig')
+                assert isinstance(tc, dict), f'missing generationConfig.translationConfig: {gen_config}'
+                assert set(tc.keys()) == {'targetLanguageCode', 'echoTargetLanguage'}, f'unexpected translationConfig keys: {tc}'
+                target_code = tc.get('targetLanguageCode')
+                assert isinstance(target_code, str) and target_code in ALLOWED_BCP47_TARGETS, f'bad targetLanguageCode: {target_code}'
+                assert tc.get('echoTargetLanguage') is False, f'expected echoTargetLanguage=False: {tc}'
+                if route.path.startswith('/expect-lang/'):
+                    expected_lang = route.path[len('/expect-lang/'):]
+                    if target_code != expected_lang:
+                        self.close(1007, f'Unexpected targetLanguageCode: {target_code} != {expected_lang}')
+                        return
+            else:
+                assert 'translationConfig' not in gen_config and 'translationConfig' not in setup, 'general Live model must not receive translationConfig'
+                parts = setup.get('systemInstruction', {}).get('parts', [])
+                assert parts and parts[0].get('text')
 
             if route.path == '/close-1007':
                 self.close(1007, 'Invalid argument: DO NOT LEAK mock-gemini')
@@ -171,6 +205,20 @@ class Handler(BaseHTTPRequestHandler):
                             self.frame({'serverContent': {'outputTranscription': {'text': '第一段'}}})
                             self.frame({'serverContent': {'interrupted': True}})
                             continue
+                        if route.path == '/continuous-stream':
+                            # Audio-only frame before transcripts should not open ghost rows in text-only mode.
+                            self.frame({'serverContent': {'modelTurn': {'parts': [{'inlineData': {'mimeType': 'audio/pcm;rate=24000', 'data': base64.b64encode(pcm_part1).decode()}}]}}})
+                            self.frame({'serverContent': {'inputTranscription': {'text': 'Good ', 'languageCode': 'en'}}})
+                            self.frame({'serverContent': {'outputTranscription': {'text': '大家', 'languageCode': 'zh-Hans'}}})
+                            self.frame({'serverContent': {'inputTranscription': {'text': 'morning.', 'languageCode': 'en'}}})
+                            self.frame({'serverContent': {'outputTranscription': {'text': '早上好。', 'languageCode': 'zh-Hans'}}})
+                            self.frame({'serverContent': {'modelTurn': {'parts': [{'inlineData': {'mimeType': 'audio/pcm;rate=24000', 'data': base64.b64encode(pcm_part2).decode()}}]}}})
+                            self.frame({'serverContent': {'generationComplete': True, 'turnComplete': True}})
+                            # Immediately begin turn 2 streaming without long pause.
+                            self.frame({'serverContent': {'inputTranscription': {'text': 'How are ', 'languageCode': 'en'}}})
+                            self.frame({'serverContent': {'outputTranscription': {'text': '你今天', 'languageCode': 'zh-Hans'}}})
+                            self.frame({'serverContent': {'modelTurn': {'parts': [{'inlineData': {'mimeType': 'audio/pcm;rate=24000', 'data': base64.b64encode(pcm_part1).decode()}}]}}})
+                            continue
                         self.frame({'serverContent': {'inputTranscription': {'text': 'Hello '}}})
                         # Thought parts must always be filtered out by the client.
                         self.frame({'serverContent': {'modelTurn': {'parts': [{'text': 'INTERNAL THOUGHT', 'thought': True}]}}})
@@ -201,6 +249,12 @@ class Handler(BaseHTTPRequestHandler):
                     if route.path == '/interrupted':
                         self.frame({'serverContent': {'inputTranscription': {'text': 'Second part.'}}})
                         self.frame({'serverContent': {'outputTranscription': {'text': '第二段。'}}})
+                        self.frame({'serverContent': {'generationComplete': True, 'turnComplete': True}})
+                        return
+                    if route.path == '/continuous-stream':
+                        self.frame({'serverContent': {'inputTranscription': {'text': 'you today?', 'languageCode': 'en'}}})
+                        self.frame({'serverContent': {'outputTranscription': {'text': '怎么样？', 'languageCode': 'zh-Hans'}}})
+                        self.frame({'serverContent': {'modelTurn': {'parts': [{'inlineData': {'mimeType': 'audio/pcm;rate=24000', 'data': base64.b64encode(pcm_part2).decode()}}]}}})
                         self.frame({'serverContent': {'generationComplete': True, 'turnComplete': True}})
                         return
                     if sent_partial:
