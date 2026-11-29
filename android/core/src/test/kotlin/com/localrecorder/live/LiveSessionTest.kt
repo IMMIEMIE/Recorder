@@ -100,6 +100,8 @@ class LiveSessionTest {
         override fun stopCapture() { onChunk = null }
         override fun speech(): SpeechOutput = FakeSpeech().also(speeches::add)
         override fun sessionActive(active: Boolean) { this.active = active }
+        val reports = mutableListOf<LiveErrorReport>()
+        override fun reportError(report: LiveErrorReport) { reports += report }
 
         fun run() {
             while (posted.isNotEmpty()) posted.removeFirst()()
@@ -146,6 +148,70 @@ class LiveSessionTest {
 
         /** 100 ms of 16 kHz PCM16, the microphone's chunk size. */
         const val CHUNK = 3200
+    }
+
+    /** Every failure reaches the error log with its transport facts, and the log never sees what was said. */
+    @Test
+    fun failuresAreReportedForTheErrorLogWithoutText() {
+        val dir = java.nio.file.Files.createTempDirectory("live-error-log").toFile()
+        val store = com.localrecorder.diagnostics.ErrorLogStore(dir, { 1_796_000_000_000L }, "0.9.1")
+        fun persist(device: Device) {
+            for (report in device.reports) {
+                val event = com.localrecorder.diagnostics.LiveErrorEvents.event(
+                    report, report.message?.defaultText.orEmpty(), report.cause?.defaultText.orEmpty(), listOf("mock-only"), "microphone",
+                )
+                assertTrue(store.record(event))
+            }
+        }
+        val device = Device()
+        device.record()
+        device.speak()
+        device.utter("a", source = "今天下午三点开会", translation = "Meeting at three this afternoon")
+        val wire = WireDiagnostics(httpStatus = null, closeCode = 1011, serviceCode = "InternalError", traceId = "req-42", reason = "server error key=mock-only")
+        device.transport.listener.onEnd(LOST, true, EndCause(detail = "服务端关闭（1011）", wire = wire))
+        assertEquals(SessionState.RECONNECTING, device.state)
+        val interrupted = device.reports.single()
+        assertEquals(LiveErrorReport.SESSION_INTERRUPTED, interrupted.category)
+        assertEquals(wire, interrupted.wire)
+        assertEquals(1, interrupted.attempt)
+        // Every reconnect fails: the session gives up after the backoff steps.
+        repeat(LiveSession.RECONNECT_DELAYS_MS.size) {
+            device.advance(LiveSession.RECONNECT_DELAYS_MS.last())
+            device.transport.listener.onEnd(LOST, true)
+        }
+        device.advance(LiveSession.RECONNECT_DELAYS_MS.last())
+        assertEquals(SessionState.IDLE, device.state)
+        val gaveUp = device.reports.last()
+        assertEquals(LiveErrorReport.SESSION_ERROR, gaveUp.category)
+        assertTrue(gaveUp.message is LiveMessage.ReconnectFailed)
+        assertEquals("a later report does not reuse old wire facts", WireDiagnostics(), gaveUp.wire)
+        persist(device)
+
+        // A capture failure is an audio error.
+        val mic = Device()
+        mic.record()
+        mic.onError!!("麦克风读取失败（-3），已停止录音；已有文字已保留")
+        mic.run()
+        assertEquals(LiveErrorReport.AUDIO_ERROR, mic.reports.single().category)
+        persist(mic)
+
+        val entries = store.entries()
+        val raw = dir.listFiles()!!.joinToString("") { it.readText(Charsets.UTF_8) }
+        val copy = com.localrecorder.diagnostics.ErrorLogEntry.report(entries)
+        for (secret in listOf("mock-only", "今天下午三点开会", "Meeting at three", "你好", "Hello")) {
+            assertFalse(secret, raw.contains(secret) || copy.contains(secret))
+        }
+        val first = entries.last()
+        assertEquals("session_interrupted", first.category)
+        assertEquals(1011, first.wsCloseCode)
+        assertEquals("InternalError", first.serviceCode)
+        assertEquals("req-42", first.traceID)
+        assertEquals("authorization-bearer", first.authMode)
+        assertEquals("qwen-livetranslate", first.protocolID)
+        assertEquals("服务端关闭（1011） · server error key=[REDACTED]", first.detail)
+        assertEquals("audio_error", entries.first().category)
+        assertEquals("audio-input", entries.first().protocolID)
+        dir.deleteRecursively()
     }
 
     @Test

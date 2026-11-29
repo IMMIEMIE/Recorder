@@ -51,6 +51,7 @@ class GeminiLiveClient(
     private var deadline: ScheduledFuture<*>? = null
     private var idleFinishTimer = false
     private var cause: LiveMessage? = null
+    private var wire = WireDiagnostics()
 
     private var sentBytes = 0L
     private var hasSentAudio = false
@@ -163,6 +164,7 @@ class GeminiLiveClient(
             val status = errorObj.optStringOrNull("status") ?: ""
             val code = if (errorObj.has("code") && !errorObj.isNull("code")) errorObj.optInt("code", -1).takeIf { it > 0 } else null
             val message = errorObj.optStringOrNull("message") ?: ""
+            wire = wire.copy(serviceCode = listOfNotNull(code?.toString(), status.ifEmpty { null }).joinToString(":"), reason = message)
             val classified = GeminiLiveAdapter.classifyError(code, null, "$status $message")
             classified.cause?.let(::note)
             end(classified.error, recoverable = classified.recoverable, kind = classified.kind)
@@ -223,6 +225,7 @@ class GeminiLiveClient(
     private fun closing(code: Int, reason: String) {
         if (closed) return
         diagnostic("gemini server closing: code=$code")
+        wire = wire.copy(closeCode = code, reason = reason)
         if (finishing && code == 1000) {
             flushOpenTurnOnCleanClose()
             end(null)
@@ -268,7 +271,7 @@ class GeminiLiveClient(
         socket = null
         if (notify) {
             val detailMsg = cause ?: if (error != null && recoverable) LiveMessage.CauseDisconnected else null
-            val ended = EndCause(kind, detailMsg?.defaultText.orEmpty(), detailMsg, error)
+            val ended = EndCause(kind, detailMsg?.defaultText.orEmpty(), detailMsg, error, wire)
             callbackExecutor.execute { listener.onEnd(error?.defaultText, recoverable, ended) }
         }
         queue.shutdown()
@@ -291,6 +294,8 @@ class GeminiLiveClient(
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             val status = response?.code
+            val trace = WireDiagnostics.traceId(response)
+            val failure = t.javaClass.simpleName
             val detail = "gemini failure: ${t.javaClass.simpleName}" + (status?.let { " (HTTP $it)" } ?: "")
             response?.close()
             post {
@@ -299,6 +304,7 @@ class GeminiLiveClient(
                     note(if (status != null) LiveMessage.CauseHandshakeFailed(status) else LiveMessage.CauseNetworkFailure(t.javaClass.simpleName))
                 }
                 httpStatus = status
+                if (!closed && wire.httpStatus == null && wire.closeCode == null) wire = wire.copy(httpStatus = status, traceId = trace.ifEmpty { wire.traceId }, reason = failure)
                 disconnected()
             }
         }

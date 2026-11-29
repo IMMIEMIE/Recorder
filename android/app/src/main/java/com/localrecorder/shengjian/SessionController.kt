@@ -19,7 +19,9 @@ import com.localrecorder.live.AudioSourceMode
 import com.localrecorder.live.Cancellable
 import com.localrecorder.live.ConversationSession
 import com.localrecorder.live.DialogueTurns
+import com.localrecorder.diagnostics.LiveErrorEvents
 import com.localrecorder.live.EndCause
+import com.localrecorder.live.LiveErrorReport
 import com.localrecorder.live.LiveMessage
 import com.localrecorder.live.LiveServiceCatalog
 import com.localrecorder.live.LiveServiceProfile
@@ -100,6 +102,8 @@ class SessionController(private val context: Context) : SessionPlatform {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val projectionManager = context.getSystemService(MediaProjectionManager::class.java)
     private val routing = AudioRouting(audioManager)
+    /** The local error log; the settings screen reads it, the session reports into it. */
+    val errorLog = AppErrorLog(context)
 
     /** Debug builds accept ws://127.0.0.1 to run against tests/mock_livetranslate_server.py (adb reverse). */
     private val allowLocalhost = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -272,6 +276,7 @@ class SessionController(private val context: Context) : SessionPlatform {
         if (hadPending) {
             RecordingService.stop(context)
             engine.notice(LiveMessage.ForegroundServiceFailed)
+            recordAudioError(LiveMessage.ForegroundServiceFailed)
         }
     }
 
@@ -386,6 +391,32 @@ class SessionController(private val context: Context) : SessionPlatform {
 
     fun notifySystemAudioDenied() {
         engine.notice(LiveMessage.SystemAudioPermissionDenied)
+        recordAudioError(LiveMessage.SystemAudioPermissionDenied)
+    }
+
+    private fun recordAudioError(message: LiveMessage) {
+        errorLog.record(LiveErrorEvents.audio(localizedContext().formatLiveMessage(message), _ui.value.effectiveAudioMode.id))
+    }
+
+    /** Service metadata, transport facts and the message shown; the key in use is passed only to be redacted. */
+    private fun recordLiveError(report: LiveErrorReport, draftKey: String = "") {
+        val localized = localizedContext()
+        val stored = try {
+            secrets.get(report.config.keyAccount).orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        val keys = listOf(draftKey.trim().ifEmpty { stored }, stored).filter { it.isNotEmpty() }.distinct()
+        errorLog.record(
+            LiveErrorEvents.event(
+                report,
+                userMessage = report.message?.let(localized::formatLiveMessage).orEmpty(),
+                causeText = report.cause?.let(localized::formatLiveMessage).orEmpty(),
+                secrets = keys,
+                audioSource = _ui.value.effectiveAudioMode.id,
+                dialogue = _ui.value.dialogueMode,
+            ),
+        )
     }
 
     private fun saveOverlayPosition(x: Int, y: Int) {
@@ -623,6 +654,7 @@ class SessionController(private val context: Context) : SessionPlatform {
             draft.normalized(allowLocalhost)
         } catch (e: LiveTranslateException) {
             _ui.update { it.copy(testSucceeded = false, settingsMessage = localized.formatLiveMessage(e.liveMessage)) }
+            recordLiveError(LiveErrorReport(LiveErrorReport.TEST_CONNECTION, draft, e.liveMessage, cause = LiveMessage.Raw("draft rejected")), key)
             return
         }
         val secret = key.trim().ifEmpty { secrets.get(draftConfig.keyAccount).orEmpty() }
@@ -636,12 +668,17 @@ class SessionController(private val context: Context) : SessionPlatform {
                 val msg = localizedContext()
                 val formatted = cause.errorMessage?.let { msg.formatLiveMessage(it) } ?: error ?: msg.getString(R.string.test_succeeded)
                 _ui.update { it.copy(testing = false, testSucceeded = error == null, settingsMessage = formatted) }
+                if (error != null) {
+                    val shown = cause.errorMessage ?: LiveMessage.Raw(error)
+                    recordLiveError(LiveErrorReport(LiveErrorReport.TEST_CONNECTION, draftConfig, shown, cause.wire, cause.detailMessage), key)
+                }
             }
         })
         try {
             probe.connect(draftConfig, secret)
         } catch (e: LiveTranslateException) {
             _ui.update { it.copy(testSucceeded = false, settingsMessage = localized.formatLiveMessage(e.liveMessage)) }
+            recordLiveError(LiveErrorReport(LiveErrorReport.TEST_CONNECTION, draftConfig, e.liveMessage), key)
             return
         }
         tester = probe
@@ -704,6 +741,8 @@ class SessionController(private val context: Context) : SessionPlatform {
     }
 
     // SessionPlatform
+
+    override fun reportError(report: LiveErrorReport) = recordLiveError(report)
 
     override fun post(block: () -> Unit) {
         main.post(block)

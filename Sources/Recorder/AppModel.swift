@@ -796,7 +796,7 @@ final class AppModel: ObservableObject {
                         self.updateScreenCapturePermission()
                         self.stop()
                         self.error = "无法采集系统声音：\(error.localizedDescription)。请在系统设置 → 隐私与安全性中允许声笺录制屏幕与系统音频；如刚开启权限，请重启声笺后重试。"
-                        self.recordAudioError(self.error, detail: String(describing: error))
+                        self.recordAudioError(self.error, detail: Self.errorSummary(error))
                     }
                 }
             case .systemMix:
@@ -809,7 +809,7 @@ final class AppModel: ObservableObject {
                 } catch {
                     stop()
                     self.error = "麦克风采集异常：\(error.localizedDescription)"
-                    recordAudioError(self.error, detail: String(describing: error))
+                    recordAudioError(self.error, detail: Self.errorSummary(error))
                     return
                 }
                 Task { @MainActor [weak self] in
@@ -823,14 +823,14 @@ final class AppModel: ObservableObject {
                         self.updateScreenCapturePermission()
                         self.stop()
                         self.error = "系统声音采集异常：\(error.localizedDescription)。请在系统设置 → 隐私与安全性中允许声笺录制屏幕与系统音频；如刚开启权限，请重启声笺后重试。"
-                        self.recordAudioError(self.error, detail: String(describing: error))
+                        self.recordAudioError(self.error, detail: Self.errorSummary(error))
                     }
                 }
             case .microphone:
                 capture.onPCM = { [weak self] pcm, rms in self?.audio(pcm, rms: rms) }
                 try capture.start(device: device)
             }
-        } catch { stop(); self.error = error.localizedDescription; recordAudioError(self.error, detail: String(describing: error)) }
+        } catch { stop(); self.error = error.localizedDescription; recordAudioError(self.error, detail: Self.errorSummary(error)) }
     }
 
     private func stopInputs() {
@@ -1253,7 +1253,7 @@ extension AppModel {
                     do { try self.liveAudioPlayer.start(volume: configuration.volume) }
                     catch {
                         self.error = "无法播放译音，请检查系统声音输出；字幕继续更新"; self.liveAudioMuted = true
-                        self.recordAudioError(self.error, detail: String(describing: error))
+                        self.recordAudioError(self.error, detail: Self.errorSummary(error))
                     }
                 }
                 self.state = "recording"; self.beginCapture()
@@ -1356,7 +1356,7 @@ extension AppModel {
             liveMessage = error.localizedDescription
             if !test { state = "ready"; self.error = error.localizedDescription }
             recordLiveError(test ? "test_connection" : "session_error", configuration: configuration, message: liveMessage,
-                            detail: String(describing: error), draftKey: draftKey)
+                            detail: Self.errorSummary(error), draftKey: draftKey)
         }
     }
     func canReplay(_ transcript: Transcript) -> Bool {
@@ -1787,9 +1787,22 @@ extension AppModel {
         recordError(event)
     }
 
+    /// Domain and code only: an error's description or user info can carry file names and paths.
+    static func errorSummary(_ error: Error) -> String {
+        let error = error as NSError
+        return "\(error.domain) \(error.code)"
+    }
+
     /// The same failure surfaced twice within 2 s (e.g. a helper crash ends the session and the load) is kept once.
     private func recordError(_ event: ErrorLogEvent) {
         guard let errorLog else { return }
+        var event = event
+        // Messages about audio files or capture can name a path in the user's home folder.
+        let home = NSHomeDirectory()
+        if home.count > 1 {
+            event.userMessage = event.userMessage.replacingOccurrences(of: home, with: "~")
+            event.detail = event.detail.replacingOccurrences(of: home, with: "~")
+        }
         let key = event.protocolID + "\u{1F}" + event.userMessage
         let now = Date()
         if let last = lastErrorLogged, last.key == key, now.timeIntervalSince(last.at) < 2 { return }

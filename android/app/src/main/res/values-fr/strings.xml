@@ -360,4 +360,23 @@
     <string name="service_copy_ai_prompt">Copier la consigne pour l\'IA</string>
     <string name="service_ai_prompt_clipboard">Consigne de configuration</string>
     <string name="speech_unsupported_soniox">Soniox ne fournit que des sous-titres, sans voix traduite dans le cloud ; le réglage de voix des autres services est conservé.</string>
+    <string name="error_log_title">Journal des erreurs</string>
+    <string name="error_log_count">%1$d entrées</string>
+    <string name="error_log_note">Stocké uniquement sur cet appareil, conservé 30 jours</string>
+    <string name="error_log_privacy">Enregistre les tests de connexion échoués, les interruptions de session, les erreurs de capture audio et problèmes similaires, pour le diagnostic ou le signalement. Les clés API, identifiants, paramètres d’adresse, l’audio, les transcriptions et les traductions ne sont jamais écrits.</string>
+    <string name="error_log_copy_all">Tout copier</string>
+    <string name="error_log_clear">Effacer…</string>
+    <string name="error_log_empty">Aucune erreur enregistrée</string>
+    <string name="error_log_loading">Chargement…</string>
+    <string name="error_log_clear_title">Effacer le journal des erreurs ?</string>
+    <string name="error_log_clear_confirm">Effacer le journal</string>
+    <string name="error_log_clear_message">Les %1$d entrées d’erreur seront supprimées de cet appareil. Cette action est irréversible.</string>
+    <string name="error_log_copy_one">Copier cette entrée</string>
+    <string name="error_log_category_test">Test de connexion</string>
+    <string name="error_log_category_session_error">Erreur de session</string>
+    <string name="error_log_category_interrupted">Session interrompue</string>
+    <string name="error_log_category_audio">Capture audio</string>
+    <string name="error_log_category_engine">Moteur local</string>
+    <string name="error_log_export">Exporter un fichier</string>
+    <string name="error_log_share">Partager</string>
 </resources>

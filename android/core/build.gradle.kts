@@ -27,6 +27,8 @@ tasks.test {
     systemProperty("soniox.mock", rootProject.projectDir.resolve("../tests/mock_soniox_server.py").absolutePath)
     // The session export fixtures shared with macOS (docs/SESSIONS.md, scripts/make_session_export_fixtures.py).
     systemProperty("session.fixtures", rootProject.projectDir.resolve("../tests/fixtures/session_export").absolutePath)
+    // The error log redaction and report fixtures shared with macOS (docs/ERROR-LOG.md).
+    systemProperty("errorlog.fixtures", rootProject.projectDir.resolve("../tests/fixtures/error_log").absolutePath)
     testLogging { events("passed", "failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
 

@@ -97,6 +97,10 @@ Token fields (`service.*`, `serviceCode`, `traceID`, `appVersion`): kept only if
 in `[A-Za-z0-9._:/+=-]` (`appVersion`: `[0-9A-Za-z.+-]`), within the length limit, and no known
 secret occurs in it; otherwise omitted.
 
+macOS also replaces the home folder path with `~` in `userMessage` and `detail`, and logs only the
+error domain and code as the `detail` of capture and playback failures, since their descriptions can
+name audio files.
+
 There is no field for transcript text, translations or audio: the hooks only pass service metadata,
 status codes, transport reasons and the localized message the user saw. Tests feed recognized text
 through a failing session and assert it never reaches the files, copies or exports.

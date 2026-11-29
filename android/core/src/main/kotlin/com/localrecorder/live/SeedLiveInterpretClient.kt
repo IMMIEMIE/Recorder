@@ -105,6 +105,7 @@ class SeedLiveInterpretClient(
     private var httpStatus: Int? = null
     private var deadline: ScheduledFuture<*>? = null
     private var cause: LiveMessage? = null
+    private var wire = WireDiagnostics()
     private var startFrame: ByteArray? = null
 
     // Per-connection sequential turn tracking for source, translation, and TTS streams.
@@ -445,6 +446,7 @@ class SeedLiveInterpretClient(
     }
 
     private fun handleFailureStatus(code: Int, detail: String) {
+        wire = wire.copy(serviceCode = if (code == 0) "" else code.toString(), reason = detail)
         val message = serviceErrorMessage(code, detail)
         when (message) {
             LiveMessage.RateLimited -> {
@@ -473,6 +475,7 @@ class SeedLiveInterpretClient(
     private fun closing(code: Int, reason: String) {
         if (closed) return
         diagnostic("server closing: code=$code")
+        wire = wire.copy(closeCode = code, reason = reason)
         when {
             LiveTranslateClient.isNoResult(reason) -> {
                 note(LiveMessage.CauseServerClosed(code))
@@ -504,7 +507,7 @@ class SeedLiveInterpretClient(
         socket = null
         if (notify) {
             val detailMsg = cause ?: if (error != null && recoverable) LiveMessage.CauseDisconnected else null
-            val ended = EndCause(kind, detailMsg?.defaultText.orEmpty(), detailMsg, error)
+            val ended = EndCause(kind, detailMsg?.defaultText.orEmpty(), detailMsg, error, wire)
             callbackExecutor.execute { listener.onEnd(error?.defaultText, recoverable, ended) }
         }
         queue.shutdown()
@@ -512,8 +515,10 @@ class SeedLiveInterpretClient(
 
     private inner class SocketListener : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            val trace = WireDiagnostics.traceId(response)
             post {
                 if (closed) return@post
+                wire = wire.copy(traceId = trace)
                 val frame = startFrame ?: return@post
                 startFrame = null
                 sendBinary(frame)
@@ -526,6 +531,8 @@ class SeedLiveInterpretClient(
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = post { disconnected() }
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             val status = response?.code
+            val trace = WireDiagnostics.traceId(response)
+            val failure = t.javaClass.simpleName
             val detail = "failure: " + t.javaClass.simpleName + (status?.let { " (HTTP $it)" } ?: "")
             response?.close()
             post {
@@ -534,6 +541,7 @@ class SeedLiveInterpretClient(
                     note(if (status != null) LiveMessage.CauseHandshakeFailed(status) else LiveMessage.CauseNetworkFailure(t.javaClass.simpleName))
                 }
                 httpStatus = status
+                if (!closed && wire.httpStatus == null && wire.closeCode == null) wire = wire.copy(httpStatus = status, traceId = trace.ifEmpty { wire.traceId }, reason = failure)
                 disconnected()
             }
         }
