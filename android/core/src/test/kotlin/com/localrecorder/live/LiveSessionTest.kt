@@ -350,8 +350,8 @@ class LiveSessionTest {
     @Test
     fun slowServiceSwitchRetainsFinalsAndReconnectsWithReplacement() {
         val device = Device()
-        val a = LiveServiceProfile(id = "a", modelID = "alpha")
-        val b = a.copy(id = "b", modelID = "beta")
+        val a = LiveServiceProfile.qwenDefault().copy(modelID = "alpha")
+        val b = LiveServiceProfile.geminiDefault().copy(modelID = "beta")
         val catalog = LiveServiceCatalog(b).using(a)
         device.record(LiveTranslateConfig(catalog = catalog))
         device.utter("first")

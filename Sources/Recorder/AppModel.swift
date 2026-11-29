@@ -166,6 +166,7 @@ final class AppModel: ObservableObject {
     private var liveAudioMuted = false
     private var livePlaybackSession = UUID()
     @Published var liveKeyInput = ""
+    @Published private(set) var liveKeyRevision = 0
     @Published var liveMessage = ""
     @Published private(set) var liveServiceSlow = false
     private var switchAfterDrain: LiveServiceProfile?
@@ -1019,6 +1020,25 @@ extension AppModel {
         return try next.normalized(allowLocalhost: liveAllowLocalhost)
     }
 
+    func hasLiveKey(for profile: LiveServiceProfile) -> Bool {
+        var candidate = liveConfiguration
+        candidate.provider = .qwenCloud
+        candidate.catalog.use(profile)
+        let account: String
+        if let normalized = try? candidate.normalized(allowLocalhost: liveAllowLocalhost) {
+            account = normalized.keyAccount
+        } else {
+            account = candidate.keyAccount
+        }
+        return !((try? liveKeyReader(account)) ?? "").isEmpty
+    }
+
+    var configuredAlternativeLiveProfiles: [LiveServiceProfile] {
+        liveConfiguration.catalog.profiles.filter { profile in
+            profile.id != liveConfiguration.profile.id && hasLiveKey(for: profile)
+        }
+    }
+
     func switchRecordingProfile(_ profile: LiveServiceProfile) {
         guard recording, liveServiceSlow, liveConfiguration.provider == .qwenCloud,
               liveConfiguration.catalog.profiles.contains(profile), profile.id != liveConfiguration.profile.id else { return }
@@ -1041,9 +1061,23 @@ extension AppModel {
             next.catalog.use(profile)
             try next.save(defaults: liveDefaults, allowLocalhost: liveAllowLocalhost)
             liveConfiguration = next
-            liveProfile = profile
+            liveProfile = next.profile
             liveKeyInput = ""
-            liveMessage = "已切换到「\(profile.name)」"
+            liveMessage = "已切换到「\(next.profile.name)」"
+        } catch { liveMessage = error.localizedDescription }
+    }
+
+    func resetLiveProfileToDefault() {
+        guard !liveSettingsBusy else { return }
+        do {
+            var next = liveConfiguration
+            next.catalog.resetToDefault(id: liveProfile.id)
+            try next.save(defaults: liveDefaults, allowLocalhost: liveAllowLocalhost)
+            liveConfiguration = next
+            liveProfile = next.profile
+            liveKeyInput = ""
+            liveKeyRevision &+= 1
+            liveMessage = "已恢复当前服务的默认参数"
         } catch { liveMessage = error.localizedDescription }
     }
 
@@ -1058,6 +1092,7 @@ extension AppModel {
             let changedMode = next.enabled != liveEnabled || next.provider != liveConfiguration.provider
             if changedMode { shutdown() }
             liveConfiguration = next; liveProfile = next.profile; liveLanguage = next.language; liveKeyInput = ""
+            liveKeyRevision &+= 1
             liveMessage = next.provider == .hyLocal ? "本地设置已保存，下次会话生效" : (key.isEmpty ? "设置已保存；保留此地址已有的密钥" : "设置已保存；专用 API Key 已保存到本机")
             if changedMode { launch(); loadChosenHyModel() }
             return true

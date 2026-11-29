@@ -128,11 +128,7 @@
     <string name="headphones_brief">மொழிபெயர்ப்பு ஒலி மீண்டும் பதிவாகாமல் இருக்க ஹெட்ஃபோன் அணியவும். ஒலி வெளியீட்டிற்குக் கூடுதல் கட்டணம் ஏற்படலாம்.</string>
     <string name="history_brief">உறுதிப்படுத்தப்பட்ட உரை மட்டுமே சேமிக்கப்படும். முடக்கினால் புதிய அமர்வுகள் வெளியேறும் வரை மட்டுமே இருக்கும்.</string>
     <string name="privacy_brief">நேரடி மொழிபெயர்ப்பு மைக் ஒலியைத் தேர்ந்தெடுத்த சேவைக்கு அனுப்பும். இணைப்புச் சோதனை ஒலியைப் பதிவு செய்யாது. விசைகள் குறியாக்கம் செய்யப்படும்; ஒலி சேமிக்கப்படாது.</string>
-    <string name="new_profile_name">புதிய சுயவிவரம்</string>
-    <string name="new_profile">சுயவிவரம் உருவாக்கு</string>
-    <string name="profile_name">சுயவிவரப் பெயர்</string>
     <string name="model_id">மாதிரி ID</string>
-    <string name="profile_advanced">பிரிப்பு மற்றும் உள்ளீட்டு ஒலி</string>
     <string name="quiet_detection">அமைதி கண்டறிதல்</string>
     <string name="speaker_detection">பேச்சாளர் கண்டறிதல்</string>
     <string name="pcm_input">உள்ளீட்டு ஒலி · PCM16 · 16 kHz · மோனோ</string>
@@ -143,8 +139,6 @@
     <string name="volume_format">ஒலியளவு · %1$d%%</string>
     <string name="export_summary">%1$s · உறுதிப்படுத்தப்பட்ட உரை மட்டும்</string>
     <string name="test_failure">இணைப்பு தோல்வி · %1$s</string>
-    <string name="profile_title">சேவை சுயவிவரம் · %1$s</string>
-    <string name="protocol_detail">நெறிமுறை · %1$s · %2$s</string>
     <string name="detection_mode">பிரிப்பு · %1$s</string>
     <string name="quiet_threshold">அமைதி வரம்பு · %1$.2f</string>
     <string name="quiet_duration">அமைதி நேரம் · %1$d ms</string>
@@ -199,7 +193,6 @@
     <string name="welcome_privacy_mic">மொழிபெயர்க்கும் போது மட்டுமே ஒலி அனுப்பப்படும்; இந்தச் சாதனத்தில் ஒருபோதும் சேமிக்கப்படாது.</string>
     <string name="clear_all_action">அழி</string>
     <string name="version_footer">Shengjian · ஒலியும் தற்காலிக உரையும் சேமிக்கப்படுவதில்லை</string>
-    <string name="profile_new_short">புதியது</string>
     <string name="default_target_language">இயல்புநிலை இலக்கு மொழி</string>
     <string name="side_label">பக்கம் %1$s · %2$s</string>
     <string name="target_pill">%1$s</string>
@@ -326,15 +319,20 @@
     <string name="err_system_audio_projection_stopped">கணினி ஒலி பகிர்வு நிறுத்தப்பட்டது; பதிவு முடிக்கப்பட்டது. முந்தைய உரை பாதுகாக்கப்பட்டது.</string>
     <string name="notice_system_audio_silent">கணினி ஒலி கண்டறியப்படவில்லை: DRM பாதுகாக்கப்பட்ட ஊடகம், அழைப்புகள் அல்லது பதிவைத் தடுக்கும் செயலிகளின் உள் ஒலியைப் பதிவு செய்ய முடியாது.</string>
     <string name="notice_mixed_mode_headphones">கலவை பயன்முறையில் ஹெட்ஃபோன்கள் கண்டறியப்படவில்லை: ஸ்பீக்கர் எதிரொலி மைக்கில் சேர்வதைக் குறைக்க ஹெட்ஃபோன் அணியப் பரிந்துரைக்கப்படுகிறது.</string>
-    <string name="protocol_qwen_38">Qwen LiveTranslate 3.8</string>
-    <string name="protocol_volc_ast_20">Seed-LiveInterpret 2.0 (volc-ast)</string>
     <string name="resource_id">வள ID</string>
     <string name="source_language_label">மூல மொழி · %1$s ▾</string>
     <string name="source_language_auto">தானியங்கி</string>
     <string name="source_language_zhen">சீன-ஆங்கிலம் (zhen)</string>
-    <string name="profile_advanced_volc">அங்கீகாரம் மற்றும் உள்ளீட்டு ஒலி</string>
     <string name="app_key_optional">App Key (விருப்பம்)</string>
     <string name="app_key_hint">ஒற்றை X-Api-Key அங்கீகாரத்திற்கு காலியாக விடவும். பழைய இரட்டை சான்று (X-Api-App-Key + X-Api-Access-Key) பயன்படுத்தும்போது மட்டும் App Key ஐ உள்ளிடவும்.</string>
     <string name="err_invalid_source_language">ஆதரிக்கப்படும் மூல மொழியைத் தேர்ந்தெடுக்கவும்.</string>
     <string name="err_invalid_app_key_format">App Key வடிவம் தவறானது. மீண்டும் உள்ளிடவும்.</string>
+    <string name="service_subtitle_qwen">CN நேரடி · உடனடி மொழிபெயர்ப்பு</string>
+    <string name="service_subtitle_gemini">உலகளாவிய · இயல்பு ஒலி</string>
+    <string name="service_subtitle_volc">ByteDance · குரல் நகல்</string>
+    <string name="key_configured_short">விசை உள்ளது</string>
+    <string name="service_advanced">மேம்பட்ட அமைப்புகள்</string>
+    <string name="endpoint_custom_hint">தனிப்பயன் பிராந்திய முனையங்களை ஆதரிக்கிறது (எ.கா. Alibaba Cloud WorkspaceId, Vertex AI, BytePlus).</string>
+    <string name="reset_to_default">இயல்புநிலை</string>
+    <string name="service_reset_done">சேவையின் இயல்புநிலை அளவுருக்கள் மீட்டமைக்கப்பட்டன.</string>
 </resources>

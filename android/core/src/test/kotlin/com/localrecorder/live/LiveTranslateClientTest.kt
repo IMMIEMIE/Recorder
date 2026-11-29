@@ -313,14 +313,14 @@ class LiveTranslateClientTest {
 
     @Test
     fun savedProfileSelectionDrivesSilentAndRecordingSessions() {
-        val a = LiveServiceProfile(id = "a", name = "A", endpoint = "$base/profiles/ab", modelID = "model-a", threshold = 0.4, silenceMS = 600)
-        val b = a.copy(id = "b", name = "B", modelID = "model+b", turnDetection = "speaker_detection")
-        val c = a.copy(id = "c", name = "C", endpoint = "$base/profiles/c", modelID = "model-c")
-        var config = LiveTranslateConfig(catalog = LiveServiceCatalog(a).using(b).using(c))
+        val a = LiveServiceProfile.qwenDefault().copy(endpoint = "$base/profiles/ab", modelID = "model-a", threshold = 0.4, silenceMS = 600)
+        val b = a.copy(modelID = "model+b", turnDetection = "speaker_detection")
+        val c = a.copy(endpoint = "$base/profiles/c", modelID = "model-c")
+        var config = LiveTranslateConfig(catalog = LiveServiceCatalog(a))
         val sharedAudio = readWav(File(System.getProperty("livetranslate.mock")).resolveSibling("fixtures/livetranslate-16k.wav"))
         val keys = mapOf("livetranslate:" + a.endpoint to "mock-only", "livetranslate:" + c.endpoint to "mock-c")
         for (profile in listOf(a, b, c, a)) {
-            config = LiveTranslateConfig.fromJson(config.copy(catalog = config.catalog.using(profile), audioOutput = profile.id == "b").toJson())
+            config = LiveTranslateConfig.fromJson(config.copy(catalog = config.catalog.using(profile), audioOutput = profile.modelID == "model+b").toJson())
             assertEquals(profile, config.profile)
             assertEquals(3, config.catalog.profiles.size)
             assertFalse(config.toJson().contains("mock-only"))

@@ -52,6 +52,7 @@ data class UiState(
     val config: LiveTranslateConfig = LiveTranslateConfig(),
     val options: AppOptions = AppOptions(),
     val hasKey: Boolean = false,
+    val configuredProfileIDs: Set<String> = emptySet(),
     val testing: Boolean = false,
     val testSucceeded: Boolean? = null,
     val settingsMessage: String = "",
@@ -195,6 +196,7 @@ class SessionController(private val context: Context) : SessionPlatform {
                 config = config,
                 options = options,
                 hasKey = secrets.has(config.keyAccount),
+                configuredProfileIDs = configuredProfileIDs(config),
                 dialogueLanguageA = a,
                 dialogueLanguageB = b,
                 systemAudioSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
@@ -516,6 +518,7 @@ class SessionController(private val context: Context) : SessionPlatform {
                     config = saved,
                     options = draftOptions,
                     hasKey = secrets.has(saved.keyAccount),
+                    configuredProfileIDs = configuredProfileIDs(saved),
                     settingsMessage = localized.getString(R.string.saved),
                     testSucceeded = null,
                     overlayPermissionGranted = Settings.canDrawOverlays(context),
@@ -538,6 +541,36 @@ class SessionController(private val context: Context) : SessionPlatform {
         return saveSettings(config.copy(catalog = config.catalog.using(profile)), "", options)
     }
 
+    /** Restores only the active built-in service slot's endpoint, model/resource ID, and advanced parameters. */
+    fun resetProfileToDefault(): Boolean {
+        val localized = localizedContext()
+        if (engine.snapshot.state != SessionState.IDLE) {
+            _ui.update { it.copy(settingsMessage = localized.getString(R.string.dialogue_service_locked)) }
+            return false
+        }
+        return try {
+            val saved = config.copy(catalog = config.catalog.resetToDefault(config.profile.id)).normalized(allowLocalhost)
+            settings.save(saved, allowLocalhost)
+            config = saved
+            _ui.update {
+                it.copy(
+                    config = saved,
+                    hasKey = secrets.has(saved.keyAccount),
+                    configuredProfileIDs = configuredProfileIDs(saved),
+                    settingsMessage = localized.getString(R.string.service_reset_done),
+                    testSucceeded = null,
+                )
+            }
+            true
+        } catch (e: LiveTranslateException) {
+            _ui.update { it.copy(settingsMessage = localized.formatLiveMessage(e.liveMessage)) }
+            false
+        } catch (e: Exception) {
+            _ui.update { it.copy(settingsMessage = localized.getString(R.string.err_save_failed_detail, e.javaClass.simpleName)) }
+            false
+        }
+    }
+
     fun switchRecordingProfile(profile: LiveServiceProfile) {
         if (engine.snapshot.state != SessionState.RECORDING || profile.id == config.profile.id) return
         try {
@@ -546,9 +579,12 @@ class SessionController(private val context: Context) : SessionPlatform {
             if (key.isNullOrBlank()) { engine.notice(LiveMessage.ProfileKeyMissing(profile.name)); return }
             config = settings.save(next, allowLocalhost)
             engine.switchProfile(config, key)
-            _ui.update { it.copy(config = config, hasKey = true) }
+            _ui.update { it.copy(config = config, hasKey = true, configuredProfileIDs = configuredProfileIDs(config)) }
         } catch (e: LiveTranslateException) { engine.notice(e.liveMessage) }
     }
+
+    private fun configuredProfileIDs(target: LiveTranslateConfig = config): Set<String> =
+        target.catalog.profiles.filter { hasKey(it) }.map { it.id }.toSet()
 
     /** Refreshes localized foreground notifications, overlay and clears stale transient messages after a locale/theme change. */
     fun onInterfaceLanguageChanged() {

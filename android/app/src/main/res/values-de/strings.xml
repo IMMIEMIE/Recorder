@@ -128,11 +128,7 @@
     <string name="headphones_brief">Kopfhörer tragen, um Rückkopplung zu vermeiden. Audioausgabe kann zusätzliche Kosten verursachen.</string>
     <string name="history_brief">Nur finalisierter Text wird gespeichert. Ausgeschaltet bleiben neue Sitzungen bis zum Beenden.</string>
     <string name="privacy_brief">Live-Übersetzung sendet Mikrofon-Audio an den gewählten Dienst. Tests erfassen kein Audio. Schlüssel sind pro Adresse verschlüsselt. Audio wird nie gespeichert.</string>
-    <string name="new_profile_name">Neues Profil</string>
-    <string name="new_profile">Profil erstellen</string>
-    <string name="profile_name">Profilname</string>
     <string name="model_id">Modell-ID</string>
-    <string name="profile_advanced">Segmentierung &amp; Eingabe-Audio</string>
     <string name="quiet_detection">Stilleerkennung</string>
     <string name="speaker_detection">Sprechererkennung</string>
     <string name="pcm_input">Eingabe-Audio · PCM16 · 16 kHz · Mono</string>
@@ -143,8 +139,6 @@
     <string name="volume_format">Lautstärke · %1$d%%</string>
     <string name="export_summary">%1$s · Nur finalisierter Text</string>
     <string name="test_failure">Verbindung fehlgeschlagen · %1$s</string>
-    <string name="profile_title">Dienstprofil · %1$s</string>
-    <string name="protocol_detail">Protokoll · %1$s · %2$s</string>
     <string name="detection_mode">Segmentierung · %1$s</string>
     <string name="quiet_threshold">Stille-Schwellenwert · %1$.2f</string>
     <string name="quiet_duration">Stilledauer · %1$d ms</string>
@@ -199,7 +193,6 @@
     <string name="welcome_privacy_mic">Audio wird nur beim Übersetzen gesendet und nie lokal gespeichert.</string>
     <string name="clear_all_action">Leeren</string>
     <string name="version_footer">Shengjian · Audio und Entwürfe werden nie gespeichert</string>
-    <string name="profile_new_short">Neu</string>
     <string name="default_target_language">Standard-Zielsprache</string>
     <string name="side_label">Seite %1$s · %2$s</string>
     <string name="target_pill">Nach %1$s</string>
@@ -326,15 +319,20 @@
     <string name="err_system_audio_projection_stopped">Systemaudio-Projektion wurde beendet; Aufnahme gestoppt. Bisheriger Text wurde behalten.</string>
     <string name="notice_system_audio_silent">Kein Systemaudio erkannt: Geschützte Inhalte (wie DRM-Medien, Anrufe oder Apps mit Aufnahmesperre) lassen sich nicht intern mitschneiden.</string>
     <string name="notice_mixed_mode_headphones">Keine Kopfhörer im Mischmodus erkannt: Kopfhörer werden empfohlen, um Lautsprecher-Echo im Mikrofon zu verringern.</string>
-    <string name="protocol_qwen_38">Qwen LiveTranslate 3.8</string>
-    <string name="protocol_volc_ast_20">Seed-LiveInterpret 2.0 (volc-ast)</string>
     <string name="resource_id">Ressourcen-ID</string>
     <string name="source_language_label">Ausgangssprache · %1$s ▾</string>
     <string name="source_language_auto">Automatisch</string>
     <string name="source_language_zhen">Chinesisch-Englisch (zhen)</string>
-    <string name="profile_advanced_volc">Authentifizierung und Eingabe-Audio</string>
     <string name="app_key_optional">App Key (optional)</string>
     <string name="app_key_hint">Leer lassen für die einfache X-Api-Key-Authentifizierung. App Key nur für die ältere Doppel-Authentifizierung (X-Api-App-Key + X-Api-Access-Key) angeben.</string>
     <string name="err_invalid_source_language">Wählen Sie eine unterstützte Ausgangssprache aus.</string>
     <string name="err_invalid_app_key_format">Ungültiges App-Key-Format. Bitte erneut eingeben.</string>
+    <string name="service_subtitle_qwen">CN Direkt · Echtzeit</string>
+    <string name="service_subtitle_gemini">Global · Natives Audio</string>
+    <string name="service_subtitle_volc">ByteDance · Stimmklonen</string>
+    <string name="key_configured_short">Aktiv</string>
+    <string name="service_advanced">Erweiterte Einstellungen</string>
+    <string name="endpoint_custom_hint">Unterstützt eigene regionale Endpunkte (z. B. Alibaba Cloud WorkspaceId, Vertex AI oder BytePlus).</string>
+    <string name="reset_to_default">Standardwerte</string>
+    <string name="service_reset_done">Standardparameter des Dienstes wiederhergestellt.</string>
 </resources>

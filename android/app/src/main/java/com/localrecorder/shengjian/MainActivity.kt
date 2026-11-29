@@ -808,7 +808,7 @@ private fun TranscriptScreen(
                                     } else if (session.slowNetwork && statusText.isNotBlank()) {
                                         Text(statusText, style = Design.caption, color = statusColors.slow)
                                     }
-                                    ProfileSwitchButtons(ui.config, controller::switchRecordingProfile)
+                                    ProfileSwitchButtons(ui.config, ui.configuredProfileIDs, controller::switchRecordingProfile)
                                 }
                             }
                         }

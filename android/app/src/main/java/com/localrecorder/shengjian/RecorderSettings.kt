@@ -58,17 +58,18 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var showOverlayDialog by rememberSaveable { mutableStateOf(false) }
 
-    fun commitService(): Boolean {
+    fun commitService(explicit: Boolean = false): Boolean {
         val current = controller.ui.value
         if (profile == current.config.profile && key.isBlank()) return true
-        // A pending or rejected probe must never replace the working service or its key.
-        if (testedDraft && current.testSucceeded != true) return false
+        // A pending or rejected probe must never silently replace the working service or its key.
+        if (!explicit && testedDraft && current.testSucceeded != true) return false
         val draft = current.config.copy(catalog = current.config.catalog.using(profile))
         val saved = controller.saveSettings(draft, key, current.options)
         invalid = !saved
         if (saved) {
             profile = controller.ui.value.config.profile
             key = ""
+            testedDraft = false
         }
         return saved
     }
@@ -99,7 +100,8 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
             profile = profile,
             config = ui.config,
             key = key,
-            keySaved = remember(profile.endpoint, profile.protocolID, ui.hasKey) { controller.hasKey(profile) },
+            keySaved = remember(profile.endpoint, profile.protocolID, ui.hasKey, ui.configuredProfileIDs) { controller.hasKey(profile) },
+            configuredProfileIDs = ui.configuredProfileIDs,
             testing = ui.testing,
             testSucceeded = ui.testSucceeded,
             statusMessage = when {
@@ -125,6 +127,15 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
                 }
             },
             onKey = { key = it; edited() },
+            onSave = { commitService(explicit = true) },
+            onResetToDefault = {
+                if (controller.resetProfileToDefault()) {
+                    profile = controller.ui.value.config.profile
+                    key = ""
+                    testedDraft = false
+                    invalid = false
+                }
+            },
             recording = recording,
             test = {
                 testedDraft = true
@@ -261,44 +272,71 @@ internal fun ServiceFields(
     testSucceeded: Boolean? = null,
     statusMessage: String = "",
     isError: Boolean = false,
+    configuredProfileIDs: Set<String> = emptySet(),
+    onSave: () -> Unit = {},
+    onResetToDefault: () -> Unit = {},
 ) {
     var visible by remember(profile.id) { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val colors = MaterialTheme.colorScheme
     val statusColors = LocalStatusColors.current
 
-    LiveServiceProfileEditor(profile, config, testing, onEdit, onSelect, recording)
-    OutlinedTextField(
-        value = key,
-        onValueChange = onKey,
-        label = { Text(stringResource(R.string.api_key)) },
-        placeholder = { Text(if (keySaved) stringResource(R.string.use_saved_key) else stringResource(R.string.enter_service_key)) },
-        singleLine = true,
+    LiveServiceCardSelector(
+        profile = profile,
+        saved = config,
+        configuredProfileIDs = configuredProfileIDs,
+        currentKeySaved = keySaved,
         enabled = !testing && !recording,
-        shape = RoundedCornerShape(Design.radiusButton),
-        colors = OutlinedTextFieldDefaults.colors(
-            unfocusedContainerColor = colors.surfaceContainerLowest,
-            focusedContainerColor = colors.surfaceContainerLowest,
-            unfocusedBorderColor = colors.outlineVariant,
-        ),
-        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-        trailingIcon = {
-            TextButton({ visible = !visible }, enabled = !recording) {
-                Text(if (visible) stringResource(R.string.hide) else stringResource(R.string.show))
-            }
-        },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
-        modifier = Modifier.fillMaxWidth(),
+        onSelect = onSelect,
     )
+    Column(Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = key,
+            onValueChange = onKey,
+            label = { Text(stringResource(R.string.api_key)) },
+            placeholder = { Text(if (keySaved) stringResource(R.string.use_saved_key) else stringResource(R.string.enter_service_key)) },
+            singleLine = true,
+            enabled = !testing && !recording,
+            shape = RoundedCornerShape(Design.radiusButton),
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedContainerColor = colors.surfaceContainerLowest,
+                focusedContainerColor = colors.surfaceContainerLowest,
+                unfocusedBorderColor = colors.outlineVariant,
+            ),
+            visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                TextButton({ visible = !visible }, enabled = !recording) {
+                    Text(if (visible) stringResource(R.string.hide) else stringResource(R.string.show))
+                }
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        SeedSourceLanguageField(profile = profile, enabled = !testing && !recording, onEdit = onEdit)
+    }
 
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        Button(
+            onClick = {
+                keyboard?.hide()
+                onSave()
+            },
+            enabled = !testing && !recording,
+            shape = RoundedCornerShape(Design.radiusButton),
+            modifier = Modifier.heightIn(min = 44.dp),
+        ) {
+            Text(stringResource(R.string.save))
+        }
         FilledTonalButton(
-            onClick = test,
+            onClick = {
+                keyboard?.hide()
+                test()
+            },
             enabled = !testing && !recording,
             shape = RoundedCornerShape(Design.radiusButton),
             modifier = Modifier.heightIn(min = 44.dp),
@@ -309,25 +347,35 @@ internal fun ServiceFields(
             }
             Text(if (testing) stringResource(R.string.testing) else stringResource(R.string.test_connection))
         }
-        val helper = statusMessage.ifBlank { stringResource(R.string.service_auto_save) }
-        val helperColor = when {
-            isError -> colors.error
-            testSucceeded == true -> statusColors.complete
-            else -> colors.onSurfaceVariant
-        }
-        Row(
-            Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (testSucceeded == true) {
-                Glyph(R.drawable.ic_check_circle, Modifier.size(15.dp), tint = statusColors.complete)
-            } else if (isError) {
-                Glyph(R.drawable.ic_warning, Modifier.size(15.dp), tint = colors.error)
-            }
-            Text(helper, style = Design.caption, color = helperColor)
-        }
     }
+
+    val helper = statusMessage.ifBlank { stringResource(R.string.service_auto_save) }
+    val helperColor = when {
+        isError -> colors.error
+        testSucceeded == true -> statusColors.complete
+        else -> colors.onSurfaceVariant
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (testSucceeded == true) {
+            Glyph(R.drawable.ic_check_circle, Modifier.size(15.dp), tint = statusColors.complete)
+        } else if (isError) {
+            Glyph(R.drawable.ic_warning, Modifier.size(15.dp), tint = colors.error)
+        }
+        Text(helper, style = Design.caption, color = helperColor)
+    }
+
+    LiveServiceAdvancedSettings(
+        profile = profile,
+        saved = config,
+        testing = testing,
+        recording = recording,
+        onEdit = onEdit,
+        onResetToDefault = onResetToDefault,
+    )
 }
 
 @Composable

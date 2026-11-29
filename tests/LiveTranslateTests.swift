@@ -46,11 +46,11 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         let keyDirectory = ProcessInfo.processInfo.environment["RECORDER_TEST_KEY_DIR"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("live-keys-\(UUID().uuidString)")
         APIKeyStore.shared = APIKeyFileStore(directory: keyDirectory)
-        if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--read-profile" {
+        if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--read-profile" {
             let suite = UserDefaults(suiteName: CommandLine.arguments[2])!
             let saved = LiveTranslateConfiguration.load(defaults: suite)
             try check(saved.profile.id == CommandLine.arguments[3] && saved.catalog.profiles.count == 3, "selection in new process")
-            try check(try APIKeyStore.read(endpoint: saved.keyAccount) == (saved.profile.id == "c" ? "mock-c" : "mock-only"),
+            try check(try APIKeyStore.read(endpoint: saved.keyAccount) == CommandLine.arguments[4],
                       "credential in new process")
             return
         }
@@ -249,14 +249,20 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             for i in 0..<3200 { buffer.floatChannelData![0][i] = Float(sin(Double(i) * 0.1) * 0.1) }
             try file.write(from: buffer)
         }
-        // Upgrade a legacy address, then add a second model on it and a separately authenticated endpoint.
+        // Upgrade a legacy address into the fixed 3 built-in slots, then verify per-service keys, cross-process restore, slow switch, and draft isolation.
+        guard let volcBase = ProcessInfo.processInfo.environment["RECORDER_VOLC_AST_MOCK"],
+              let geminiBase = ProcessInfo.processInfo.environment["RECORDER_GEMINI_MOCK"] else {
+            throw LiveTestError(message: "Use scripts/test_livetranslate.sh (mock env missing)")
+        }
         let profileDefaults = UserDefaults(suiteName: suite + "-profiles")!
         defer { profileDefaults.removePersistentDomain(forName: suite + "-profiles") }
         let ab = base + "/profiles/ab", other = base + "/profiles/c"
+        let volcEndpoint = volcBase + "/ok"
+        let geminiEndpoint = geminiBase + "/ok"
         let legacyProfile = try JSONSerialization.data(withJSONObject: ["enabled": true, "endpoint": ab, "language": "zh"])
         profileDefaults.set(legacyProfile, forKey: "livetranslate.configuration.v1")
         // Keys per address in the temporary key store; the restarted process reads them back.
-        for (address, value) in [(ab, "mock-only"), (other, "mock-c")] {
+        for (address, value) in [(ab, "mock-only"), (other, "mock-c"), (volcEndpoint, "mock-volc-key"), (geminiEndpoint, "mock-gemini")] {
             let account = "livetranslate:" + address
             try check(try APIKeyStore.read(endpoint: account) == nil, "fixture needs an unused key account")
             try APIKeyStore.save(value, endpoint: account)
@@ -270,26 +276,37 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             },
             liveKeyReader: { try APIKeyStore.read(endpoint: $0) })
         defer { profileApp.shutdown() }
-        var a = profileApp.liveProfile
-        a.name = "A"; a.modelID = "model-a"; a.threshold = 0.4; a.silenceMS = 600
-        var b = a; b.id = "b"; b.name = "B"; b.modelID = "model+b"; b.turnDetection = "speaker_detection"
-        var c = a; c.id = "c"; c.name = "C"; c.endpoint = other; c.modelID = "model-c"
-        for profile in [a, b, c] {
+        try check(profileApp.liveConfiguration.catalog.profiles.map(\.id) == [
+            LiveServiceProfile.qwenDefaultID,
+            LiveServiceProfile.geminiDefaultID,
+            LiveServiceProfile.volcAstDefaultID,
+        ], "legacy single-endpoint config migrates into fixed 3 built-in slots")
+        var qwenSlot = profileApp.liveProfile
+        qwenSlot.modelID = "model-a"; qwenSlot.threshold = 0.4; qwenSlot.silenceMS = 600
+        var geminiSlot = LiveServiceProfile.geminiDefault()
+        geminiSlot.endpoint = geminiEndpoint
+        let volcSlot = LiveServiceProfile.seedLiveInterpret(endpoint: volcEndpoint, sourceLanguage: "en")
+        for profile in [qwenSlot, geminiSlot, volcSlot] {
             profileApp.liveProfile = profile
-            try check(profileApp.saveLiveSettings(), "save named profile")
+            try check(profileApp.saveLiveSettings(), "save built-in service profile")
         }
         profileApp.audioSource = "file"; profileApp.audioFileURL = URL(fileURLWithPath: "tests/fixtures/livetranslate-16k.wav")
         let profileWait = Probe()
-        for (index, profile) in [a, b, c, a].enumerated() {
+        let cycle: [(LiveServiceProfile, String)] = [
+            (qwenSlot, "mock-only"),
+            (volcSlot, "mock-volc-key"),
+            (qwenSlot, "mock-only"),
+        ]
+        for (index, (profile, expectedKey)) in cycle.enumerated() {
             profileApp.selectLiveProfile(profile.id)
             let reopen = Process()
             reopen.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
-            reopen.arguments = ["--read-profile", suite + "-profiles", profile.id]
+            reopen.arguments = ["--read-profile", suite + "-profiles", profile.id, expectedKey]
             reopen.environment = ProcessInfo.processInfo.environment.merging(["RECORDER_TEST_KEY_DIR": keyDirectory.path]) { $1 }
             try reopen.run(); reopen.waitUntilExit()
             try check(reopen.terminationStatus == 0, "restarted process restored selected profile")
             let restored = LiveTranslateConfiguration.load(defaults: profileDefaults)
-            try check(restored.catalog.profiles == [a, b, c] && restored.profile == profile, "restore exact selection")
+            try check(restored.catalog.profiles == [qwenSlot, geminiSlot, volcSlot] && restored.profile == profile, "restore exact selection")
             profileApp.testLiveConnection()
             try await profileWait.wait { !profileApp.liveTesting }
             try check(profileApp.liveMessage.contains("连接成功") && profileApp.finalText.count == index, "silent profile probe")
@@ -302,18 +319,18 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         browsed.id = SessionFile.newID()
         try profileApp.sessionLibrary.save(browsed)
         profileApp.start()
-        try await profileWait.wait { profileApp.state == "recording" && profileApp.finalText.count > 4 }
+        try await profileWait.wait { profileApp.state == "recording" && profileApp.finalText.count > 3 }
         profileApp.selectSession(browsed.id)
         try check(profileApp.viewedSession?.id == browsed.id, "can browse another conversation while recording")
         profileClients.last?.onSlowService?(true)
-        profileApp.switchRecordingProfile(b)
-        try await profileWait.wait { profileApp.liveConfiguration.profile.id == b.id && profileApp.state == "ready" }
+        profileApp.switchRecordingProfile(volcSlot)
+        try await profileWait.wait { profileApp.liveConfiguration.profile.id == volcSlot.id && profileApp.state == "ready" }
         try check(profileApp.activeSessionID == recordingOwner && profileApp.viewedSession?.id == browsed.id,
                   "automatic restart after switching service keeps recording in the original conversation")
-        try check(profileApp.sessionLibrary.load(id: browsed.id) == browsed && profileApp.finalText.count == 6,
+        try check(profileApp.sessionLibrary.load(id: browsed.id) == browsed && profileApp.finalText.count == 5,
                   "read-only history is unchanged and both segments are saved to their owner")
         try check(profileApp.finalText.suffix(2).allSatisfy { $0.sourceDone && !$0.incomplete }, "switch drains both segments into history")
-        profileApp.selectLiveProfile(a.id)
+        profileApp.selectLiveProfile(qwenSlot.id)
         profileApp.liveKeyInput = "mock-only"
         profileApp.liveProfile.endpoint = other
         try check(profileApp.liveKeyInput.isEmpty, "changing address synchronously clears draft key")
@@ -321,9 +338,9 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         profileApp.testLiveConnection()
         try await profileWait.wait { !profileApp.liveTesting }
         try check(!profileApp.liveMessage.contains("成功") && !profileApp.liveMessage.contains("mock-"), "model failure is safe")
-        try check(LiveTranslateConfiguration.load(defaults: profileDefaults).profile == a, "failed test preserves saved model")
+        try check(LiveTranslateConfiguration.load(defaults: profileDefaults).profile == qwenSlot, "failed test preserves saved model")
         print("PASS: per-address API key files, read back by a restarted process")
-        print("PASS: migrated credential account, A/B/C profile selection, shared handshake, recording and failed draft isolation")
+        print("PASS: migrated credential account, 3-slot built-in selection, shared handshake, recording and failed draft isolation")
         let mockConfig = LiveTranslateConfiguration(enabled: true, endpoint: base + "/ok")
         defaults.set(try JSONEncoder().encode(mockConfig), forKey: "livetranslate.configuration.v1")
         var clients: [LiveTranslateClient] = []
@@ -554,9 +571,176 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         print("PASS: WebSocket handshake, PCM ordering, association, duplicate events, Unicode, tail drain, empty session, cancellation, repeated sessions, errors and timeouts")
         print("PASS: audio source persistence, idle-only switching lock, echo hint and system/mix permission gates")
 
+        // MARK: - Built-in 3-slot migration & reset tests
+        try runBuiltInServiceMigrationTests()
+
         // MARK: - Gemini Live API tests
         try await runGeminiLiveTests(audioURL: audioURL)
         try await runSeedLiveInterpretTests(qwenBase: base, audioURL: audioURL)
+    }
+
+    @MainActor static func runBuiltInServiceMigrationTests() throws {
+        // 1. Default catalog always provides the fixed 3 built-in slots.
+        let defaultCatalog = LiveServiceCatalog()
+        try check(defaultCatalog.profiles.map(\.id) == [
+            LiveServiceProfile.qwenDefaultID,
+            LiveServiceProfile.geminiDefaultID,
+            LiveServiceProfile.volcAstDefaultID,
+        ], "default catalog has fixed 3 built-in slots")
+        try check(defaultCatalog.selectedID == LiveServiceProfile.qwenDefaultID, "Qwen is selected by default")
+        try check(defaultCatalog.profile(id: LiveServiceProfile.geminiDefaultID)?.modelID == GeminiLiveProtocol.defaultModelID,
+                  "Gemini default model references GeminiLiveProtocol.defaultModelID")
+
+        // 2. Lossless migration from v0.9.0 multi-profile JSON with dirty/custom entries.
+        let legacyProfiles: [[String: Any]] = [
+            [
+                "id": "qwen-default",
+                "name": "Qwen LiveTranslate",
+                "endpoint": LiveServiceProfile.qwenDefaultEndpoint,
+                "modelID": LiveServiceProfile.qwenDefaultModelID,
+                "protocolID": LiveServiceProfile.qwenProtocolID,
+                "version": LiveServiceProfile.qwenVersion,
+            ],
+            [
+                "id": "qwen2",
+                "name": "国内专属",
+                "endpoint": "wss://ws-cn-shanghai.aliyuncs.com/api-ws/v1/realtime",
+                "modelID": "qwen3.8-custom",
+                "protocolID": LiveServiceProfile.qwenProtocolID,
+                "version": LiveServiceProfile.qwenVersion,
+                "turnDetection": "speaker_detection",
+                "threshold": 0.7,
+                "silenceMS": 1400,
+            ],
+            [
+                "id": "dirty-broken",
+                "name": "新配置",
+                "endpoint": "wss://broken.example.com/ws",
+                "modelID": "",
+                "protocolID": LiveServiceProfile.volcAstProtocolID,
+                "version": LiveServiceProfile.volcAstVersion,
+            ],
+            [
+                "id": "volc-custom",
+                "name": "火山海外",
+                "endpoint": "wss://openspeech.byteplusapi.com/api/v4/ast/v2/translate",
+                "modelID": "volc.service_type.99999",
+                "protocolID": LiveServiceProfile.volcAstProtocolID,
+                "version": LiveServiceProfile.volcAstVersion,
+                "sourceLanguage": "zhen",
+                "appKey": "legacy-app-123",
+            ],
+            [
+                "id": "gemini-old",
+                "name": "旧 Gemini",
+                "endpoint": LiveServiceProfile.geminiDefaultEndpoint,
+                "modelID": LiveServiceProfile.legacyGeminiDefaultModelID,
+                "protocolID": LiveServiceProfile.geminiProtocolID,
+                "version": LiveServiceProfile.geminiVersion,
+            ],
+        ]
+        let legacyConfigData = try JSONSerialization.data(withJSONObject: [
+            "enabled": true,
+            "language": "zh",
+            "catalog": [
+                "selectedID": "qwen2",
+                "profiles": legacyProfiles,
+            ],
+        ])
+        let migratedConfig = try JSONDecoder().decode(LiveTranslateConfiguration.self, from: legacyConfigData)
+        try check(migratedConfig.catalog.profiles.map(\.id) == [
+            LiveServiceProfile.qwenDefaultID,
+            LiveServiceProfile.geminiDefaultID,
+            LiveServiceProfile.volcAstDefaultID,
+        ], "migrated catalog converges to fixed 3 built-in slots")
+        try check(migratedConfig.catalog.selectedID == LiveServiceProfile.qwenDefaultID, "selected qwen2 maps to qwen-default")
+        try check(migratedConfig.profile.name == LiveServiceProfile.qwenDisplayName, "canonical Qwen display name restored")
+        try check(migratedConfig.profile.endpoint == "wss://ws-cn-shanghai.aliyuncs.com/api-ws/v1/realtime"
+                  && migratedConfig.profile.modelID == "qwen3.8-custom"
+                  && migratedConfig.profile.turnDetection == "speaker_detection"
+                  && migratedConfig.profile.silenceMS == 1400, "selected Qwen custom endpoint, model, and VAD preserved")
+        try check(migratedConfig.keyAccount == "livetranslate:wss://ws-cn-shanghai.aliyuncs.com/api-ws/v1/realtime",
+                  "keyAccount preserved verbatim after migration")
+        let migratedVolc = migratedConfig.catalog.profile(id: LiveServiceProfile.volcAstDefaultID)!
+        try check(migratedVolc.endpoint == "wss://openspeech.byteplusapi.com/api/v4/ast/v2/translate"
+                  && migratedVolc.modelID == "volc.service_type.99999"
+                  && migratedVolc.sourceLanguage == "zhen"
+                  && migratedVolc.appKey == "legacy-app-123",
+                  "valid customized volc-ast preserved over dirty broken entry")
+
+        // 3. Legacy Gemini default model auto-upgrades while custom Gemini models stay untouched.
+        let futureGeminiDefault = "models/gemini-3.8-live-native-audio"
+        let oldGeminiProfile = LiveServiceProfile(
+            id: "g-old", name: "Old Gemini",
+            endpoint: LiveServiceProfile.geminiDefaultEndpoint,
+            modelID: LiveServiceProfile.legacyGeminiDefaultModelID,
+            protocolID: LiveServiceProfile.geminiProtocolID,
+            version: LiveServiceProfile.geminiVersion
+        )
+        let upgradedCatalog = LiveServiceCatalog.migrate(
+            profiles: [oldGeminiProfile],
+            selectedID: "g-old",
+            currentGeminiDefaultModel: futureGeminiDefault
+        )
+        try check(upgradedCatalog.selectedID == LiveServiceProfile.geminiDefaultID, "legacy Gemini selection maps to gemini-default")
+        try check(upgradedCatalog.selected.modelID == futureGeminiDefault, "legacy default Gemini model auto-upgrades to current default")
+
+        for customModel in [
+            "models/gemini-3.8-live",
+            "projects/my-proj/locations/us-central1/publishers/google/models/gemini-live-2.5-flash-native-audio",
+        ] {
+            let customGemini = LiveServiceProfile(
+                id: "g-custom", name: "Vertex Custom",
+                endpoint: "wss://us-central1-aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1beta1.LlmBidiService/BidiGenerateContent",
+                modelID: customModel,
+                protocolID: LiveServiceProfile.geminiProtocolID,
+                version: LiveServiceProfile.geminiVersion
+            )
+            let preserved = LiveServiceCatalog.migrate(
+                profiles: [customGemini],
+                selectedID: "g-custom",
+                currentGeminiDefaultModel: futureGeminiDefault
+            )
+            try check(preserved.selected.modelID == customModel, "custom Gemini model ID preserved verbatim: \(customModel)")
+            try check(preserved.selected.endpoint == customGemini.endpoint, "custom Gemini endpoint preserved verbatim")
+        }
+
+        // 4. resetToDefault restores only the active service without deleting API keys or touching other slots.
+        let migSuite = "recorder.mig.tests.\(UUID().uuidString)"
+        let migDefaults = UserDefaults(suiteName: migSuite)!
+        defer { migDefaults.removePersistentDomain(forName: migSuite) }
+        try migratedConfig.save(defaults: migDefaults)
+        try APIKeyStore.save("secret-qwen-default", endpoint: "livetranslate:" + LiveServiceProfile.qwenDefaultEndpoint)
+        try APIKeyStore.save("secret-volc-custom", endpoint: "livetranslate:" + migratedVolc.endpoint)
+        let migApp = AppModel(
+            defaults: migDefaults,
+            integrateSystem: false,
+            liveKeyReader: { try APIKeyStore.read(endpoint: $0) }
+        )
+        defer { migApp.shutdown() }
+        // Only Seed 2.0 (migratedVolc) has a saved key besides Qwen; Gemini has no key.
+        try check(migApp.configuredAlternativeLiveProfiles.map(\.id) == [LiveServiceProfile.volcAstDefaultID],
+                  "slow-service switcher only surfaces other built-in services with saved keys")
+
+        // Recording lock prevents switching or resetting while recording.
+        migApp.state = "recording"
+        migApp.selectLiveProfile(LiveServiceProfile.volcAstDefaultID)
+        migApp.resetLiveProfileToDefault()
+        try check(migApp.liveConfiguration.profile.id == LiveServiceProfile.qwenDefaultID
+                  && migApp.liveConfiguration.profile.modelID == "qwen3.8-custom",
+                  "recording state locks service switching and reset")
+        migApp.state = "ready"
+
+        // Reset Qwen slot back to default: Qwen resets, Seed 2.0 stays customized, API keys stay intact.
+        migApp.resetLiveProfileToDefault()
+        try check(migApp.liveProfile == LiveServiceProfile.qwenDefault(), "resetLiveProfileToDefault restores official Qwen defaults")
+        try check(migApp.liveConfiguration.catalog.profile(id: LiveServiceProfile.volcAstDefaultID) == migratedVolc,
+                  "resetting Qwen leaves Seed-LiveInterpret 2.0 untouched")
+        try check(try APIKeyStore.read(endpoint: "livetranslate:" + LiveServiceProfile.qwenDefaultEndpoint) == "secret-qwen-default",
+                  "resetting does not delete saved API key")
+        try check(migApp.hasLiveKey(for: LiveServiceProfile.qwenDefault()), "hasLiveKey reflects saved key on restored default endpoint")
+        try check(!migApp.hasLiveKey(for: LiveServiceProfile.geminiDefault()), "unconfigured Gemini reports no key")
+        print("PASS: fixed 3-slot catalog migration, legacy Gemini model upgrade, resetToDefault isolation and configured-key filtering")
     }
 
     @MainActor static func runGeminiLiveTests(audioURL: URL) async throws {
@@ -1151,8 +1335,8 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         let volcSuite = "recorder.volc.tests.\(UUID().uuidString)"
         let volcDefaults = UserDefaults(suiteName: volcSuite)!
         defer { volcDefaults.removePersistentDomain(forName: volcSuite) }
-        let qwenProfile = LiveServiceProfile(id: "qwen-1", name: "Qwen", endpoint: qwenBase + "/ok")
-        let volcProfile = LiveServiceProfile.seedLiveInterpret(id: "volc-1", name: "Seed 2.0", endpoint: volcBase + "/ok", sourceLanguage: "en")
+        let qwenProfile = LiveServiceProfile(id: LiveServiceProfile.qwenDefaultID, name: LiveServiceProfile.qwenDisplayName, endpoint: qwenBase + "/ok")
+        let volcProfile = LiveServiceProfile.seedLiveInterpret(endpoint: volcBase + "/ok", sourceLanguage: "en")
         try APIKeyStore.save("mock-only", endpoint: "livetranslate:" + qwenProfile.endpoint)
         try APIKeyStore.save("mock-volc-key", endpoint: "livetranslate:" + volcProfile.endpoint)
         var initial = LiveTranslateConfiguration(enabled: true, language: "zh")
