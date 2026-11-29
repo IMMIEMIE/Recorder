@@ -560,7 +560,12 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
     }
 
     @MainActor static func runGeminiLiveTests(audioURL: URL) async throws {
-        // 1. Protocol switching, model normalization, URL validation, and backward-compatible decoding.
+        // 1. Protocol switching, default model, model classification, URL validation, and backward-compatible decoding.
+        try check(GeminiLiveProtocol.defaultModelID == "models/gemini-3.5-live-translate-preview",
+                  "Gemini default model upgraded to dedicated live-translate model")
+        try check(LiveServiceProfile.geminiDefaultModelID == "models/gemini-3.5-live-translate-preview",
+                  "LiveServiceProfile inherits Gemini default live-translate model")
+
         let qwenDefault = LiveServiceProfile()
         let switchedToGemini = qwenDefault.switchingProtocol(to: LiveServiceProfile.geminiProtocolID)
         try check(switchedToGemini.protocolID == "gemini-live" && switchedToGemini.version == "1.0", "switch to Gemini Live")
@@ -575,10 +580,43 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         let customGemini = custom.switchingProtocol(to: LiveServiceProfile.geminiProtocolID)
         try check(customGemini.endpoint == "wss://proxy.example.com/live" && customGemini.modelID == "custom-model", "custom values preserved across protocol switch")
 
+        try check(GeminiLiveProtocol.normalizedModelName("gemini-3.5-live-translate-preview") == "models/gemini-3.5-live-translate-preview", "auto-prefix models/ for live-translate")
         try check(GeminiLiveProtocol.normalizedModelName("gemini-2.5-flash-native-audio-preview-12-2025") == "models/gemini-2.5-flash-native-audio-preview-12-2025", "auto-prefix models/")
         try check(GeminiLiveProtocol.normalizedModelName("models/gemini-2.0-flash-exp") == "models/gemini-2.0-flash-exp", "keep models/ prefix")
         let vertexModel = "projects/p/locations/us-central1/publishers/google/models/gemini-live-2.5-flash-native-audio"
+        let vertexTranslateModel = "projects/p/locations/us-central1/publishers/google/models/gemini-3.5-live-translate-preview"
+        let vertex38LiveModel = "projects/p/locations/us-central1/publishers/google/models/gemini-3.8-live"
         try check(GeminiLiveProtocol.normalizedModelName(vertexModel) == vertexModel, "preserve Vertex AI model path")
+        try check(GeminiLiveProtocol.normalizedModelName(vertexTranslateModel) == vertexTranslateModel, "preserve Vertex AI live-translate model path")
+
+        // Model classification across bare, models/, and Vertex AI paths.
+        for dedicated in ["gemini-3.5-live-translate-preview", "models/gemini-3.5-live-translate-preview", vertexTranslateModel] {
+            try check(GeminiLiveProtocol.isDedicatedTranslateModel(modelID: dedicated), "dedicated translate model recognized: \(dedicated)")
+            try check(GeminiLiveProtocol.requiresAudioModality(modelID: dedicated), "dedicated translate model requires AUDIO modality: \(dedicated)")
+        }
+        for audioOnlyGeneral in [
+            "models/gemini-3.8-live",
+            vertex38LiveModel,
+            "models/gemini-3.1-flash-live-preview",
+            "gemini-3.1-flash-live-preview",
+            "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            vertexModel
+        ] {
+            try check(!GeminiLiveProtocol.isDedicatedTranslateModel(modelID: audioOnlyGeneral), "general Live model not classified as dedicated translate: \(audioOnlyGeneral)")
+            try check(GeminiLiveProtocol.requiresAudioModality(modelID: audioOnlyGeneral), "audio-only general Live model requires AUDIO modality: \(audioOnlyGeneral)")
+        }
+        try check(!GeminiLiveProtocol.isDedicatedTranslateModel(modelID: "models/gemini-2.0-flash-exp"), "legacy model not dedicated translate")
+        try check(!GeminiLiveProtocol.requiresAudioModality(modelID: "models/gemini-2.0-flash-exp"), "legacy model supports TEXT modality")
+
+        // BCP-47 targetLanguageCode mapping for all app target languages.
+        for (appLang, expectedBCP47) in [
+            ("zh", "zh-Hans"), ("zh-CN", "zh-Hans"), ("zh-TW", "zh-Hant"),
+            ("en", "en"), ("ja", "ja"), ("ko", "ko"),
+            ("fr", "fr"), ("de", "de"), ("es", "es"), ("ru", "ru")
+        ] {
+            try check(GeminiLiveProtocol.targetLanguageCode(for: appLang) == expectedBCP47,
+                      "targetLanguageCode(\(appLang)) == \(expectedBCP47)")
+        }
 
         let minimalGeminiJSON = Data(#"{"id":"g1","name":"Gemini","endpoint":"wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent","modelID":"gemini-2.5-flash-native-audio-preview-12-2025","protocolID":"gemini-live","version":"1.0"}"#.utf8)
         let decodedGemini = try JSONDecoder().decode(LiveServiceProfile.self, from: minimalGeminiJSON)
@@ -622,18 +660,50 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             try check((try? badCfg.url()) == nil, "unsafe Gemini URL rejected: \(bad)")
         }
 
-        // Verify setup payload modality rules.
-        let nativeSetup = (GeminiLiveProtocol.setupPayload(configuration: normAI)["setup"] as! [String: Any])
-        let nativeModalities = ((nativeSetup["generationConfig"] as! [String: Any])["responseModalities"] as! [String])
-        try check(nativeModalities == ["AUDIO"] && nativeSetup["outputAudioTranscription"] != nil && nativeSetup["inputAudioTranscription"] != nil,
-                  "native-audio model requests AUDIO + outputAudioTranscription even when audioOutput is false")
+        // Verify setup payload structure for dedicated translate vs general Live models.
+        let dedicatedSetup = (GeminiLiveProtocol.setupPayload(configuration: normAI)["setup"] as! [String: Any])
+        let dedicatedGen = (dedicatedSetup["generationConfig"] as! [String: Any])
+        let dedicatedModalities = (dedicatedGen["responseModalities"] as! [String])
+        let dedicatedTC = (dedicatedGen["translationConfig"] as? [String: Any])
+        try check(dedicatedSetup["model"] as? String == "models/gemini-3.5-live-translate-preview",
+                  "dedicated setup uses default live-translate model")
+        try check(dedicatedModalities == ["AUDIO"] && dedicatedSetup["outputAudioTranscription"] != nil && dedicatedSetup["inputAudioTranscription"] != nil,
+                  "dedicated live-translate model requests AUDIO + input/outputAudioTranscription even when audioOutput is false")
+        try check(dedicatedSetup["translationConfig"] == nil && dedicatedSetup["systemInstruction"] == nil,
+                  "dedicated live-translate places translationConfig inside generationConfig and omits systemInstruction")
+        try check(dedicatedTC?["targetLanguageCode"] as? String == "zh-Hans" && (dedicatedTC?["echoTargetLanguage"] as? Bool) == false,
+                  "dedicated live-translate sets targetLanguageCode=zh-Hans and echoTargetLanguage=false")
+
+        for generalModel in [
+            "models/gemini-3.8-live",
+            "models/gemini-3.1-flash-live-preview",
+            "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            vertexModel
+        ] {
+            var genCfg = normAI
+            genCfg.language = "ja"
+            var genProfile = normAI.profile; genProfile.modelID = generalModel
+            genCfg.catalog.use(genProfile)
+            let genSetup = (GeminiLiveProtocol.setupPayload(configuration: genCfg)["setup"] as! [String: Any])
+            let genConfig = (genSetup["generationConfig"] as! [String: Any])
+            let genModalities = (genConfig["responseModalities"] as! [String])
+            let sysParts = ((genSetup["systemInstruction"] as? [String: Any])?["parts"] as? [[String: Any]])
+            try check(genModalities == ["AUDIO"] && genSetup["outputAudioTranscription"] != nil && genSetup["inputAudioTranscription"] != nil,
+                      "general audio-only model requests AUDIO + outputAudioTranscription: \(generalModel)")
+            try check(genConfig["translationConfig"] == nil && genSetup["translationConfig"] == nil,
+                      "general Live model omits translationConfig: \(generalModel)")
+            try check((sysParts?.first?["text"] as? String)?.contains("Japanese") == true,
+                      "general Live model retains strict interpreter systemInstruction: \(generalModel)")
+        }
+
         var textOnlyConfig = normAI
         var textProfile = normAI.profile; textProfile.modelID = "gemini-2.0-flash-exp"
         textOnlyConfig.catalog.use(textProfile)
         let textSetup = (GeminiLiveProtocol.setupPayload(configuration: textOnlyConfig)["setup"] as! [String: Any])
-        let textModalities = ((textSetup["generationConfig"] as! [String: Any])["responseModalities"] as! [String])
-        try check(textModalities == ["TEXT"] && textSetup["outputAudioTranscription"] == nil,
-                  "non-native-audio model uses TEXT modality when audioOutput is false")
+        let textGen = (textSetup["generationConfig"] as! [String: Any])
+        let textModalities = (textGen["responseModalities"] as! [String])
+        try check(textModalities == ["TEXT"] && textSetup["outputAudioTranscription"] == nil && textGen["translationConfig"] == nil && textSetup["systemInstruction"] != nil,
+                  "non-audio-only general model uses TEXT modality + systemInstruction without translationConfig when audioOutput is false")
 
         // Verify output audio PCM MIME type and sample rate validation.
         try check(GeminiLiveProtocol.isSupportedOutputAudioPCMMimeType("audio/pcm"), "omitted rate defaults to 24 kHz")
@@ -648,8 +718,9 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         }
 
         func makeGeminiConfig(route: String, audio: Bool = false, timing: LiveTranslatePlaybackTiming = .streaming,
-                              modelID: String = GeminiLiveProtocol.defaultModelID) -> LiveTranslateConfiguration {
-            var cfg = LiveTranslateConfiguration(enabled: true, language: "zh", audioOutput: audio, playbackTiming: timing)
+                              modelID: String = GeminiLiveProtocol.defaultModelID,
+                              language: String = "zh") -> LiveTranslateConfiguration {
+            var cfg = LiveTranslateConfiguration(enabled: true, language: language, audioOutput: audio, playbackTiming: timing)
             cfg.catalog.use(LiveServiceProfile(
                 id: "gemini-test", name: "Gemini Live", endpoint: geminiBase + route, modelID: modelID,
                 protocolID: LiveServiceProfile.geminiProtocolID, version: LiveServiceProfile.geminiVersion
@@ -748,6 +819,86 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             try await wait { ended }
             try check(endError == nil && audioBytes == 4800 && replayBytes == 4800,
                       "Gemini 24 kHz PCM odd-byte reassembly and replay clip (\(timing))")
+        }
+
+        // 3b. Dedicated live-translate targetLanguageCode wire verification, general Live model fallback, and continuous multi-fragment streaming.
+        for (appLang, expectedBCP47) in [("zh", "zh-Hans"), ("en", "en"), ("ja", "ja"), ("ko", "ko"), ("fr", "fr"), ("de", "de"), ("es", "es"), ("ru", "ru")] {
+            let session = GeminiLiveSession(allowLocalhost: true)
+            var ready = false, ended = false, endError: String? = nil
+            session.onReady = { ready = true; session.finish() }
+            session.onEnd = { endError = $0; ended = true }
+            try session.start(configuration: makeGeminiConfig(route: "/expect-lang/\(expectedBCP47)", audio: false, language: appLang),
+                              key: "mock-gemini", sessionID: "lang-\(appLang)")
+            try await wait { ended }
+            try check(ready && endError == nil, "live-translate wire targetLanguageCode verified: \(appLang) -> \(expectedBCP47)")
+        }
+
+        for compatModel in [
+            "models/gemini-3.8-live",
+            "models/gemini-3.1-flash-live-preview",
+            "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            vertexModel
+        ] {
+            let session = GeminiLiveSession(allowLocalhost: true)
+            var ready = false, ended = false, endError: String? = nil
+            var audioBytes = 0
+            var lastUpdate: LiveTranslationUpdate?
+            session.onReady = { ready = true }
+            session.onEvent = {
+                switch $0 {
+                case .update(let u): lastUpdate = u
+                case .audio(let d): audioBytes += d.count
+                default: break
+                }
+            }
+            session.onEnd = { endError = $0; ended = true }
+            try session.start(configuration: makeGeminiConfig(route: "/ok", audio: false, modelID: compatModel),
+                              key: "mock-gemini", sessionID: "compat-\(compatModel)")
+            try await wait { ready || ended }
+            try check(ready && session.append(Data(repeating: 0, count: 640)), "general Live model ready without 1007: \(compatModel)")
+            session.finish()
+            try await wait { ended }
+            try check(endError == nil && audioBytes == 0 && lastUpdate?.translation == "你好，世界🌏。",
+                      "general Live model sends systemInstruction without translationConfig and discards audio in subtitle-only mode: \(compatModel)")
+        }
+
+        // Continuous multi-turn streaming on dedicated live-translate model: silent mode (zero audio) and playback mode (24 kHz PCM).
+        for audioMode in [false, true] {
+            let session = GeminiLiveSession(allowLocalhost: true)
+            var ready = false, ended = false, endError: String? = nil
+            var audioBytes = 0
+            var replayClips = 0
+            var committed: [String: LiveTranslationUpdate] = [:]
+            var partials = 0
+            session.onReady = { ready = true }
+            session.onEvent = {
+                switch $0 {
+                case .update(let u):
+                    if u.committed { committed[u.segmentID] = u } else { partials += 1 }
+                case .audio(let d): audioBytes += d.count
+                case .replayClip: replayClips += 1
+                default: break
+                }
+            }
+            session.onEnd = { endError = $0; ended = true }
+            try session.start(configuration: makeGeminiConfig(route: "/continuous-stream", audio: audioMode),
+                              key: "mock-gemini", sessionID: "stream-\(audioMode)")
+            try await wait { ready || ended }
+            try check(ready && session.append(Data(repeating: 0, count: 640)), "continuous stream ready (audio=\(audioMode))")
+            try await wait { committed["turn-1"] != nil }
+            session.finish()
+            try await wait { ended }
+            try check(endError == nil && partials >= 2 && committed.count == 2,
+                      "continuous stream finalized both turns without ghost rows (audio=\(audioMode))")
+            try check(committed["turn-1"]?.source == "Good morning." && committed["turn-1"]?.translation == "大家早上好。",
+                      "continuous stream turn-1 bilingual text intact (audio=\(audioMode))")
+            try check(committed["turn-2"]?.source == "How are you today?" && committed["turn-2"]?.translation == "你今天怎么样？",
+                      "continuous stream turn-2 drained cleanly on finish() (audio=\(audioMode))")
+            if audioMode {
+                try check(audioBytes == 9600 && replayClips == 2, "continuous stream audio playback delivered 2x 4800B 24kHz PCM")
+            } else {
+                try check(audioBytes == 0 && replayClips == 0, "continuous stream subtitle-only mode has zero audio playback overhead")
+            }
         }
 
         // 4. Bearer auth, interrupted turn preservation, goAway, malformed audio warning, and failure classification.

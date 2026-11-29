@@ -5,7 +5,7 @@ enum GeminiLiveProtocol {
     static let protocolID = "gemini-live"
     static let version = "1.0"
     static let defaultEndpoint = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-    static let defaultModelID = "models/gemini-2.5-flash-native-audio-preview-12-2025"
+    static let defaultModelID = "models/gemini-3.5-live-translate-preview"
 
     /// Normalizes a user-supplied model ID to the full resource name expected by `setup.model`.
     /// Preserves explicit `models/...` and Vertex AI `projects/.../locations/.../publishers/google/models/...` paths.
@@ -15,10 +15,39 @@ enum GeminiLiveProtocol {
         return "models/" + trimmed
     }
 
-    /// Native-audio Live models reject `responseModalities: ["TEXT"]` with close code 1007.
+    /// Dedicated Gemini Live Translate models (e.g. `gemini-3.5-live-translate-preview`) use
+    /// `setup.generationConfig.translationConfig` rather than conversational `systemInstruction` prompts.
+    static func isDedicatedTranslateModel(modelID: String) -> Bool {
+        modelID.lowercased().contains("live-translate")
+    }
+
+    /// Dedicated Live Translate, native-audio, and audio-only Gemini Live models reject
+    /// `responseModalities: ["TEXT"]` with close code 1007.
     /// Request `["AUDIO"]` with `outputAudioTranscription` and discard audio bytes when playback is off.
     static func requiresAudioModality(modelID: String) -> Bool {
-        modelID.lowercased().contains("native-audio")
+        let lower = modelID.lowercased()
+        return isDedicatedTranslateModel(modelID: lower)
+            || lower.contains("native-audio")
+            || lower.contains("3.8-live")
+            || lower.contains("3.1-flash-live")
+    }
+
+    /// Maps app target language codes to BCP-47 codes from the official Gemini Live Translate table.
+    /// See https://ai.google.dev/gemini-api/docs/live-api/live-translate#supported-languages
+    static func targetLanguageCode(for code: String) -> String {
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed.lowercased() {
+        case "zh", "zh-cn", "zh-sg", "zh-hans": return "zh-Hans"
+        case "zh-tw", "zh-hk", "zh-mo", "zh-hant": return "zh-Hant"
+        case "en": return "en"
+        case "ja": return "ja"
+        case "ko": return "ko"
+        case "fr": return "fr"
+        case "de": return "de"
+        case "es": return "es"
+        case "ru": return "ru"
+        default: return trimmed.isEmpty ? "en" : trimmed
+        }
     }
 
     /// Vertex AI endpoints and Google OAuth2 access tokens authenticate with `Authorization: Bearer`.
@@ -47,17 +76,28 @@ enum GeminiLiveProtocol {
     }
 
     static func setupPayload(configuration: LiveTranslateConfiguration) -> [String: Any] {
-        let useAudioModality = configuration.audioOutput || requiresAudioModality(modelID: configuration.profile.modelID)
+        let modelID = configuration.profile.modelID
+        let dedicatedTranslate = isDedicatedTranslateModel(modelID: modelID)
+        let useAudioModality = configuration.audioOutput || requiresAudioModality(modelID: modelID)
+        var generationConfig: [String: Any] = [
+            "responseModalities": [useAudioModality ? "AUDIO" : "TEXT"]
+        ]
+        if dedicatedTranslate {
+            generationConfig["translationConfig"] = [
+                "targetLanguageCode": targetLanguageCode(for: configuration.language),
+                "echoTargetLanguage": false
+            ]
+        }
         var setup: [String: Any] = [
-            "model": normalizedModelName(configuration.profile.modelID),
-            "generationConfig": [
-                "responseModalities": [useAudioModality ? "AUDIO" : "TEXT"]
-            ],
-            "systemInstruction": [
-                "parts": [["text": systemInstruction(language: configuration.language)]]
-            ],
+            "model": normalizedModelName(modelID),
+            "generationConfig": generationConfig,
             "inputAudioTranscription": [String: Any]()
         ]
+        if !dedicatedTranslate {
+            setup["systemInstruction"] = [
+                "parts": [["text": systemInstruction(language: configuration.language)]]
+            ]
+        }
         if useAudioModality {
             setup["outputAudioTranscription"] = [String: Any]()
         }
@@ -411,9 +451,24 @@ final class GeminiLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
         let modelTurn = content["modelTurn"] as? [String: Any]
         let parts = modelTurn?["parts"] as? [[String: Any]] ?? []
 
+        let hasOutputTranscriptionField = content["outputTranscription"] != nil
+        let willHaveOutputTranscription = sawOutputTranscription || (outputText?.isEmpty == false) || hasOutputTranscriptionField
+        let hasConsumablePart = parts.contains { part in
+            if (part["thought"] as? Bool) == true { return false }
+            if audioEnabled,
+               let inlineData = part["inlineData"] as? [String: Any],
+               GeminiLiveProtocol.isAudioPCMMimeType(inlineData["mimeType"] as? String) {
+                return true
+            }
+            if !willHaveOutputTranscription,
+               let text = part["text"] as? String, !text.isEmpty {
+                return true
+            }
+            return false
+        }
         let hasContent = (inputText?.isEmpty == false)
             || (outputText?.isEmpty == false)
-            || !parts.isEmpty
+            || hasConsumablePart
 
         if hasContent {
             openTurnIfNeeded()

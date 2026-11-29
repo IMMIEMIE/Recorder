@@ -191,35 +191,108 @@ class GeminiLiveTests {
 
     @Test
     fun setupMessageAndModelNormalization() {
+        assertEquals("models/gemini-3.5-live-translate-preview", GeminiLiveAdapter.DEFAULT_MODEL)
+        assertEquals("models/gemini-3.5-live-translate-preview", LiveServiceProfile.GEMINI_DEFAULT_MODEL)
+
+        assertEquals("models/gemini-3.5-live-translate-preview", GeminiLiveAdapter.normalizedModelName("gemini-3.5-live-translate-preview"))
         assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", GeminiLiveAdapter.normalizedModelName("gemini-2.5-flash-native-audio-preview-12-2025"))
         assertEquals("models/gemini-2.0-flash-exp", GeminiLiveAdapter.normalizedModelName("models/gemini-2.0-flash-exp"))
         val vertexModel = "projects/my-proj/locations/us-central1/publishers/google/models/gemini-live-2.5-flash-native-audio"
+        val vertexTranslateModel = "projects/my-proj/locations/us-central1/publishers/google/models/gemini-3.5-live-translate-preview"
+        val vertex38LiveModel = "projects/my-proj/locations/us-central1/publishers/google/models/gemini-3.8-live"
         assertEquals(vertexModel, GeminiLiveAdapter.normalizedModelName(vertexModel))
+        assertEquals(vertexTranslateModel, GeminiLiveAdapter.normalizedModelName(vertexTranslateModel))
 
-        // Native-audio model uses AUDIO + outputAudioTranscription even when audioOutput is false.
-        val nativeTextOnly = LiveTranslateConfig(
-            catalog = LiveServiceCatalog(geminiProfile(modelID = "gemini-2.5-flash-native-audio-preview-12-2025")),
-            language = "ja",
+        // Model classification across bare, models/, and Vertex AI paths.
+        for (dedicated in listOf("gemini-3.5-live-translate-preview", "models/gemini-3.5-live-translate-preview", vertexTranslateModel)) {
+            assertTrue("dedicated translate model recognized: $dedicated", GeminiLiveAdapter.isDedicatedTranslateModel(dedicated))
+            assertTrue("dedicated translate model requires AUDIO modality: $dedicated", GeminiLiveAdapter.requiresAudioModality(dedicated))
+        }
+        for (audioOnlyGeneral in listOf(
+            "models/gemini-3.8-live",
+            vertex38LiveModel,
+            "models/gemini-3.1-flash-live-preview",
+            "gemini-3.1-flash-live-preview",
+            "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            vertexModel,
+        )) {
+            assertFalse("general Live model not classified as dedicated translate: $audioOnlyGeneral", GeminiLiveAdapter.isDedicatedTranslateModel(audioOnlyGeneral))
+            assertTrue("audio-only general Live model requires AUDIO modality: $audioOnlyGeneral", GeminiLiveAdapter.requiresAudioModality(audioOnlyGeneral))
+        }
+        assertFalse(GeminiLiveAdapter.isDedicatedTranslateModel("models/gemini-2.0-flash-exp"))
+        assertFalse(GeminiLiveAdapter.requiresAudioModality("models/gemini-2.0-flash-exp"))
+
+        // BCP-47 targetLanguageCode mapping for all app target languages.
+        for ((appLang, expectedBCP47) in listOf(
+            "zh" to "zh-Hans",
+            "zh-CN" to "zh-Hans",
+            "zh-TW" to "zh-Hant",
+            "en" to "en",
+            "ja" to "ja",
+            "ko" to "ko",
+            "fr" to "fr",
+            "de" to "de",
+            "es" to "es",
+            "ru" to "ru",
+        )) {
+            assertEquals("targetLanguageCode($appLang)", expectedBCP47, GeminiLiveAdapter.targetLanguageCode(appLang))
+        }
+
+        // Dedicated live-translate model uses generationConfig.translationConfig, AUDIO + transcriptions, and omits systemInstruction.
+        val dedicatedTextOnly = LiveTranslateConfig(
+            catalog = LiveServiceCatalog(geminiProfile()),
+            language = "zh",
             audioOutput = false,
         )
-        val nativeSetup = GeminiLiveAdapter.setupMessage(nativeTextOnly).getJSONObject("setup")
-        assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", nativeSetup.getString("model"))
-        assertEquals("AUDIO", nativeSetup.getJSONObject("generationConfig").getJSONArray("responseModalities").getString(0))
-        assertTrue(nativeSetup.has("inputAudioTranscription"))
-        assertTrue(nativeSetup.has("outputAudioTranscription"))
-        assertTrue(nativeSetup.getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text").contains("Japanese"))
+        val dedicatedSetup = GeminiLiveAdapter.setupMessage(dedicatedTextOnly).getJSONObject("setup")
+        val dedicatedGen = dedicatedSetup.getJSONObject("generationConfig")
+        assertEquals("models/gemini-3.5-live-translate-preview", dedicatedSetup.getString("model"))
+        assertEquals("AUDIO", dedicatedGen.getJSONArray("responseModalities").getString(0))
+        assertTrue(dedicatedSetup.has("inputAudioTranscription"))
+        assertTrue(dedicatedSetup.has("outputAudioTranscription"))
+        assertFalse("translationConfig must be under generationConfig, not top-level setup", dedicatedSetup.has("translationConfig"))
+        assertFalse("dedicated translate model omits conflicting systemInstruction", dedicatedSetup.has("systemInstruction"))
+        val tc = dedicatedGen.getJSONObject("translationConfig")
+        assertEquals("zh-Hans", tc.getString("targetLanguageCode"))
+        assertFalse(tc.getBoolean("echoTargetLanguage"))
 
-        // Non-native-audio model uses TEXT modality when audioOutput is false.
+        // General audio-only Live models keep systemInstruction, omit translationConfig, and still request AUDIO + outputAudioTranscription.
+        for (generalModel in listOf(
+            "models/gemini-3.8-live",
+            "models/gemini-3.1-flash-live-preview",
+            "gemini-2.5-flash-native-audio-preview-12-2025",
+            vertexModel,
+        )) {
+            val generalConfig = LiveTranslateConfig(
+                catalog = LiveServiceCatalog(geminiProfile(modelID = generalModel)),
+                language = "ja",
+                audioOutput = false,
+            )
+            val generalSetup = GeminiLiveAdapter.setupMessage(generalConfig).getJSONObject("setup")
+            val generalGen = generalSetup.getJSONObject("generationConfig")
+            assertEquals(GeminiLiveAdapter.normalizedModelName(generalModel), generalSetup.getString("model"))
+            assertEquals("AUDIO", generalGen.getJSONArray("responseModalities").getString(0))
+            assertTrue(generalSetup.has("inputAudioTranscription"))
+            assertTrue(generalSetup.has("outputAudioTranscription"))
+            assertFalse("general model omits translationConfig ($generalModel)", generalGen.has("translationConfig"))
+            assertFalse(generalSetup.has("translationConfig"))
+            assertTrue(generalSetup.getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text").contains("Japanese"))
+        }
+
+        // Legacy text-capable model uses TEXT modality + systemInstruction without translationConfig when audioOutput is false.
         val textCapable = LiveTranslateConfig(
             catalog = LiveServiceCatalog(geminiProfile(modelID = "gemini-2.0-flash-exp")),
             language = "zh",
             audioOutput = false,
         )
         val textSetup = GeminiLiveAdapter.setupMessage(textCapable).getJSONObject("setup")
+        val textGen = textSetup.getJSONObject("generationConfig")
         assertEquals("models/gemini-2.0-flash-exp", textSetup.getString("model"))
-        assertEquals("TEXT", textSetup.getJSONObject("generationConfig").getJSONArray("responseModalities").getString(0))
+        assertEquals("TEXT", textGen.getJSONArray("responseModalities").getString(0))
         assertTrue(textSetup.has("inputAudioTranscription"))
         assertFalse(textSetup.has("outputAudioTranscription"))
+        assertFalse(textGen.has("translationConfig"))
+        assertTrue(textSetup.has("systemInstruction"))
     }
 
     @Test
@@ -280,6 +353,74 @@ class GeminiLiveTests {
             val row = spoken.events.rows.values.single()
             assertEquals("Hello world.", row.source.text)
             assertEquals("你好，世界🌏。", spoken.events.translation(row).text)
+        }
+    }
+
+    @Test
+    fun dedicatedTranslateTargetLanguagesGeneralModelFallbackAndContinuousStreaming() {
+        // 1. Verify all 8 app target languages map to valid BCP-47 codes on the wire.
+        for ((appLang, expectedBCP47) in listOf(
+            "zh" to "zh-Hans", "en" to "en", "ja" to "ja", "ko" to "ko",
+            "fr" to "fr", "de" to "de", "es" to "es", "ru" to "ru",
+        )) {
+            val probe = Probe()
+            probe.connect("/expect-lang/$expectedBCP47", audio = false, language = appLang)
+            probe.waitFor { probe.ready || probe.ended }
+            assertTrue("wire targetLanguageCode verified: $appLang -> $expectedBCP47", probe.ready)
+            probe.client.finish()
+            probe.waitFor { probe.ended }
+            assertNull(probe.error)
+        }
+
+        // 2. General audio-only Live models (3.8-live, 3.1-flash-live, native-audio, Vertex AI) send systemInstruction
+        //    without translationConfig and avoid 1007 in subtitle-only mode.
+        val vertexModel = "projects/my-proj/locations/us-central1/publishers/google/models/gemini-live-2.5-flash-native-audio"
+        for (compatModel in listOf(
+            "models/gemini-3.8-live",
+            "models/gemini-3.1-flash-live-preview",
+            "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            vertexModel,
+        )) {
+            val probe = Probe()
+            probe.connect("/ok", audio = false, modelID = compatModel)
+            probe.waitFor { probe.ready || probe.ended }
+            assertTrue("general Live model ready without 1007: $compatModel", probe.ready)
+            assertEquals(AppendResult.SENT, probe.client.append(ByteArray(640)))
+            probe.client.finish()
+            probe.waitFor { probe.ended }
+            assertNull("general Live model clean end: $compatModel", probe.error)
+            assertEquals(0, probe.audioBytes)
+            val row = probe.events.rows.values.single()
+            assertEquals("Hello world.", row.source.text)
+            assertEquals("你好，世界🌏。", probe.events.translation(row).text)
+        }
+
+        // 3. Continuous multi-fragment streaming on dedicated live-translate model in silent & audio modes.
+        for (audioMode in listOf(false, true)) {
+            val probe = Probe()
+            probe.connect("/continuous-stream", audio = audioMode)
+            probe.waitFor { probe.ready || probe.ended }
+            assertTrue("continuous stream ready (audio=$audioMode)", probe.ready)
+            assertEquals(AppendResult.SENT, probe.client.append(ByteArray(640)))
+            probe.waitFor { probe.events.rows.values.any { it.source.text == "Good morning." && it.source.done } }
+            probe.client.finish()
+            probe.waitFor { probe.ended }
+            assertNull("continuous stream clean finish (audio=$audioMode)", probe.error)
+            assertNull(probe.audioError)
+            assertEquals("no ghost rows created (audio=$audioMode)", 2, probe.events.order.size)
+            val first = probe.events.rows[probe.events.order[0]]!!
+            val second = probe.events.rows[probe.events.order[1]]!!
+            assertEquals("Good morning.", first.source.text)
+            assertEquals("大家早上好。", probe.events.translation(first).text)
+            assertTrue(first.source.done && probe.events.translation(first).done)
+            assertEquals("How are you today?", second.source.text)
+            assertEquals("你今天怎么样？", probe.events.translation(second).text)
+            assertTrue(second.source.done && probe.events.translation(second).done)
+            if (audioMode) {
+                assertEquals("24 kHz PCM reassembled across 2 continuous turns", 9600, probe.audioBytes)
+            } else {
+                assertEquals("zero audio playback overhead in subtitle-only mode", 0, probe.audioBytes)
+            }
         }
     }
 
