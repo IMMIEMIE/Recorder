@@ -651,7 +651,7 @@ class SessionController(private val context: Context) : SessionPlatform {
         if (_ui.value.testing || engine.snapshot.state != SessionState.IDLE) return
         val localized = localizedContext()
         val draftConfig = try {
-            draft.normalized(allowLocalhost)
+            draft.normalized(allowLocalhost).withProviderCapabilities()
         } catch (e: LiveTranslateException) {
             _ui.update { it.copy(testSucceeded = false, settingsMessage = localized.formatLiveMessage(e.liveMessage)) }
             recordLiveError(LiveErrorReport(LiveErrorReport.TEST_CONNECTION, draft, e.liveMessage, cause = LiveMessage.Raw("draft rejected")), key)
@@ -773,7 +773,7 @@ class SessionController(private val context: Context) : SessionPlatform {
             if (headset == null) notices += LiveMessage.BluetoothFallback
         }
         // Translated speech from the loudspeaker would be captured and translated again.
-        val loudspeaker = config.audioOutput && headset == null && !routing.hasHeadphones()
+        val loudspeaker = config.speechOutputActive && headset == null && !routing.hasHeadphones()
         val source = MicrophoneSource(
             onChunk,
             onError = { msg -> onError(localizedContext().formatLiveMessage(msg)) },
@@ -834,7 +834,7 @@ class SessionController(private val context: Context) : SessionPlatform {
                 if (headset == null) notices += LiveMessage.BluetoothFallback
             }
             val hasHeadphones = headset != null || routing.hasHeadphones()
-            val loudspeaker = config.audioOutput && !hasHeadphones
+            val loudspeaker = config.speechOutputActive && !hasHeadphones
             val source = MixedAudioSource(
                 mediaProjection = projection,
                 onChunk = onChunk,

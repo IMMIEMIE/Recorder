@@ -37,14 +37,15 @@ object LiveErrorEvents {
                 it.copy(sessionParams = it.sessionParams + ("mode" to profile.protocolID), secrets = secrets)
             }
         }
+        val speechOutput = config.speechOutputActive
         val params = buildMap {
             put("targetLanguage", config.language)
-            put("audioOutput", config.audioOutput.toString())
+            put("audioOutput", speechOutput.toString())
             put("audioSource", audioSource)
-            if (config.audioOutput) put("playbackTiming", config.playbackTiming.id)
+            if (speechOutput) put("playbackTiming", config.playbackTiming.id)
             if (profile.isVolcAst) {
                 if (profile.sourceLanguage.isNotEmpty()) put("sourceLanguage", profile.sourceLanguage)
-                put("mode", if (config.audioOutput) "s2s" else "s2t")
+                put("mode", if (speechOutput) "s2s" else "s2t")
             }
             report.autoReconnect?.let { put("autoReconnect", it.toString()) }
             report.attempt?.let { put("attempt", it.toString()) }

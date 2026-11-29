@@ -614,6 +614,7 @@ internal fun BottomActionDock(
     onPrimaryClick: () -> Unit,
     returnToRecording: (() -> Unit)? = null,
     @DrawableRes idlePrimaryIcon: Int = R.drawable.ic_mic,
+    speechSupported: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -664,64 +665,66 @@ internal fun BottomActionDock(
                     showGlobe = true,
                     onClick = onOpenLanguage,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    AnimatedVisibility(
-                        visible = audioOutput && playing && onStopPlayback != null,
-                        enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.9f),
-                        exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.9f),
+                if (speechSupported) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        AnimatedVisibility(
+                            visible = audioOutput && playing && onStopPlayback != null,
+                            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.9f),
+                            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.9f),
+                        ) {
+                            Surface(
+                                onClick = { onStopPlayback?.invoke() },
+                                shape = CircleShape,
+                                color = colors.primaryContainer,
+                                modifier = Modifier.heightIn(min = 40.dp),
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    AnimatedEqualizer(colors.onPrimaryContainer, Modifier.size(14.dp))
+                                    Text(
+                                        stringResource(R.string.stop_audio_short),
+                                        style = Design.caption,
+                                        color = colors.onPrimaryContainer,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                        val audioDesc = stringResource(R.string.translated_audio)
                         Surface(
-                            onClick = { onStopPlayback?.invoke() },
+                            onClick = { onToggleAudio(!audioOutput) },
+                            enabled = audioEnabled,
                             shape = CircleShape,
-                            color = colors.primaryContainer,
-                            modifier = Modifier.heightIn(min = 40.dp),
+                            color = if (audioOutput) colors.secondaryContainer else colors.surfaceContainer,
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .semantics { contentDescription = audioDesc },
                         ) {
                             Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                AnimatedEqualizer(colors.onPrimaryContainer, Modifier.size(14.dp))
+                                Glyph(
+                                    if (audioOutput) R.drawable.ic_volume_up else R.drawable.ic_volume_off,
+                                    Modifier.size(16.dp),
+                                    tint = if (audioOutput) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                                )
                                 Text(
-                                    stringResource(R.string.stop_audio_short),
+                                    stringResource(if (audioOutput) R.string.audio_on else R.string.audio_off),
                                     style = Design.caption,
-                                    color = colors.onPrimaryContainer,
+                                    color = if (audioOutput) colors.onSecondaryContainer else colors.onSurfaceVariant,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
                             }
-                        }
-                    }
-                    val audioDesc = stringResource(R.string.translated_audio)
-                    Surface(
-                        onClick = { onToggleAudio(!audioOutput) },
-                        enabled = audioEnabled,
-                        shape = CircleShape,
-                        color = if (audioOutput) colors.secondaryContainer else colors.surfaceContainer,
-                        modifier = Modifier
-                            .heightIn(min = 40.dp)
-                            .semantics { contentDescription = audioDesc },
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Glyph(
-                                if (audioOutput) R.drawable.ic_volume_up else R.drawable.ic_volume_off,
-                                Modifier.size(16.dp),
-                                tint = if (audioOutput) colors.onSecondaryContainer else colors.onSurfaceVariant,
-                            )
-                            Text(
-                                stringResource(if (audioOutput) R.string.audio_on else R.string.audio_off),
-                                style = Design.caption,
-                                color = if (audioOutput) colors.onSecondaryContainer else colors.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
                         }
                     }
                 }
