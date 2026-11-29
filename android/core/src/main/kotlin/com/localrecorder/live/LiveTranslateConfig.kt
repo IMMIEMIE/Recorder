@@ -63,6 +63,12 @@ data class LiveTranslateConfig(
     }
 
     val outputModalities: List<String> get() = if (audioOutput) listOf("text", "audio") else listOf("text")
+
+    /** The saved speech preference applies only where the selected service can produce translated speech. */
+    val speechOutputActive: Boolean get() = audioOutput && profile.supportsSpeechOutput
+
+    /** A text-only service (Soniox) keeps the preference for the other services but plays nothing itself. */
+    fun withProviderCapabilities(): LiveTranslateConfig = if (audioOutput && !speechOutputActive) copy(audioOutput = false) else this
     val languageName: String get() = LANGUAGES.firstOrNull { it.first == language }?.second ?: language
 
     /** Separate credential namespace per endpoint, as on macOS. */
@@ -87,7 +93,7 @@ data class LiveTranslateConfig(
             LANGUAGES.none { it.first == language }
         ) throw invalid
         val port = if (uri.port == -1) "" else ":${uri.port}"
-        if (profile.isGeminiLive || profile.isVolcAst) {
+        if (profile.isGeminiLive || profile.isVolcAst || profile.isSoniox) {
             if (uri.rawQuery != null) throw invalid
             return "$scheme://$host$port$path"
         }

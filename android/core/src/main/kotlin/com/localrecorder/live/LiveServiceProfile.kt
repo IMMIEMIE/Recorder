@@ -24,6 +24,10 @@ data class LiveServiceProfile(
 ) {
     val isGeminiLive: Boolean get() = protocolID == GEMINI_PROTOCOL_ID
     val isVolcAst: Boolean get() = protocolID == VOLC_AST_PROTOCOL_ID
+    val isSoniox: Boolean get() = protocolID == SONIOX_PROTOCOL_ID
+
+    /** Soniox returns text only (speech-to-text translation); the other services can stream translated speech. */
+    val supportsSpeechOutput: Boolean get() = !isSoniox
 
     fun resolvedSourceLanguage(targetLanguage: String): String {
         val trimmed = sourceLanguage.trim()
@@ -50,7 +54,7 @@ data class LiveServiceProfile(
         if (isVolcAst) {
             return endpointCustomized || modelCustomized || sourceLanguage.isNotBlank() || appKey.isNotBlank()
         }
-        if (isGeminiLive) {
+        if (isGeminiLive || isSoniox) {
             return endpointCustomized || modelCustomized
         }
         return endpointCustomized || modelCustomized ||
@@ -81,6 +85,13 @@ data class LiveServiceProfile(
                 targetModel = VOLC_AST_DEFAULT_RESOURCE_ID
                 targetName = VOLC_AST_DISPLAY_NAME
             }
+            SONIOX_PROTOCOL_ID -> {
+                targetProtocol = SONIOX_PROTOCOL_ID
+                targetVersion = SONIOX_VERSION
+                targetEndpoint = SONIOX_DEFAULT_ENDPOINT
+                targetModel = SONIOX_DEFAULT_MODEL
+                targetName = SONIOX_DISPLAY_NAME
+            }
             else -> {
                 targetProtocol = QWEN_PROTOCOL_ID
                 targetVersion = QWEN_VERSION
@@ -90,14 +101,15 @@ data class LiveServiceProfile(
             }
         }
 
-        val knownEndpoints = setOf(LiveTranslateConfig.DEFAULT_ENDPOINT, GEMINI_DEFAULT_ENDPOINT, VOLC_AST_DEFAULT_ENDPOINT)
+        val knownEndpoints = setOf(LiveTranslateConfig.DEFAULT_ENDPOINT, GEMINI_DEFAULT_ENDPOINT, VOLC_AST_DEFAULT_ENDPOINT, SONIOX_DEFAULT_ENDPOINT)
         val knownModels = setOf(
             LiveTranslateConfig.MODEL,
             GEMINI_DEFAULT_MODEL,
             LEGACY_GEMINI_DEFAULT_MODEL,
             VOLC_AST_DEFAULT_RESOURCE_ID,
+            SONIOX_DEFAULT_MODEL,
         )
-        val knownNames = setOf(QWEN_DISPLAY_NAME, GEMINI_DISPLAY_NAME, VOLC_AST_DISPLAY_NAME)
+        val knownNames = setOf(QWEN_DISPLAY_NAME, GEMINI_DISPLAY_NAME, VOLC_AST_DISPLAY_NAME, SONIOX_DISPLAY_NAME)
 
         val trimmedEndpoint = endpoint.trim()
         val trimmedModel = modelID.trim()
@@ -115,6 +127,7 @@ data class LiveServiceProfile(
         return when {
             isGeminiLive -> GeminiLiveClient(listener, executor, allowLocalhost = allowLocalhost)
             isVolcAst -> SeedLiveInterpretClient(listener, executor, allowLocalhost = allowLocalhost)
+            isSoniox -> SonioxLiveClient(listener, executor, allowLocalhost = allowLocalhost)
             else -> LiveTranslateClient(listener, executor, allowLocalhost = allowLocalhost)
         }
     }
@@ -122,7 +135,8 @@ data class LiveServiceProfile(
     fun validate() {
         val supportedProtocol = (protocolID == QWEN_PROTOCOL_ID && version == QWEN_VERSION) ||
             (protocolID == GEMINI_PROTOCOL_ID && version == GEMINI_VERSION) ||
-            (protocolID == VOLC_AST_PROTOCOL_ID && version == VOLC_AST_VERSION)
+            (protocolID == VOLC_AST_PROTOCOL_ID && version == VOLC_AST_VERSION) ||
+            (protocolID == SONIOX_PROTOCOL_ID && version == SONIOX_VERSION)
         if (!supportedProtocol || inputFormat != "pcm")
             throw LiveTranslateException(LiveMessage.UnsupportedProtocol)
         if (name.isBlank() || modelID.isBlank() || modelID.any { it.isWhitespace() || it.isISOControl() })
@@ -133,7 +147,7 @@ data class LiveServiceProfile(
             val trimmedAppKey = appKey.trim()
             if (trimmedAppKey.isNotEmpty() && trimmedAppKey.any { it.code !in 33..126 })
                 throw LiveTranslateException(LiveMessage.InvalidAppKeyFormat)
-        } else if (!isGeminiLive) {
+        } else if (!isGeminiLive && !isSoniox) {
             if (turnDetection !in setOf("server_vad", "speaker_detection") || threshold !in 0.0..1.0 || silenceMS !in 1..60000)
                 throw LiveTranslateException(LiveMessage.InvalidTurnDetection)
         }
@@ -173,6 +187,13 @@ data class LiveServiceProfile(
         const val VOLC_AST_DEFAULT_ENDPOINT = "wss://openspeech.bytedance.com/api/v4/ast/v2/translate"
         const val VOLC_AST_DEFAULT_RESOURCE_ID = "volc.service_type.10053"
 
+        const val SONIOX_DEFAULT_ID = "soniox-default"
+        const val SONIOX_DISPLAY_NAME = "Soniox"
+        const val SONIOX_PROTOCOL_ID = SonioxAdapter.PROTOCOL_ID
+        const val SONIOX_VERSION = SonioxAdapter.VERSION
+        const val SONIOX_DEFAULT_ENDPOINT = SonioxAdapter.DEFAULT_ENDPOINT
+        const val SONIOX_DEFAULT_MODEL = SonioxAdapter.DEFAULT_MODEL
+
         fun qwenDefault() = LiveServiceProfile(
             id = QWEN_DEFAULT_ID,
             name = QWEN_DISPLAY_NAME,
@@ -209,16 +230,27 @@ data class LiveServiceProfile(
             appKey = appKey,
         )
 
+        fun sonioxDefault() = LiveServiceProfile(
+            id = SONIOX_DEFAULT_ID,
+            name = SONIOX_DISPLAY_NAME,
+            endpoint = SONIOX_DEFAULT_ENDPOINT,
+            modelID = SONIOX_DEFAULT_MODEL,
+            protocolID = SONIOX_PROTOCOL_ID,
+            version = SONIOX_VERSION,
+        )
+
         fun builtInDefaults(geminiDefaultModel: String = GEMINI_DEFAULT_MODEL): List<LiveServiceProfile> = listOf(
             qwenDefault(),
             geminiDefault(modelID = geminiDefaultModel),
             seedLiveInterpret(),
+            sonioxDefault(),
         )
 
         fun builtInSlotID(protocolID: String): String? = when (protocolID) {
             QWEN_PROTOCOL_ID -> QWEN_DEFAULT_ID
             GEMINI_PROTOCOL_ID -> GEMINI_DEFAULT_ID
             VOLC_AST_PROTOCOL_ID -> VOLC_AST_DEFAULT_ID
+            SONIOX_PROTOCOL_ID -> SONIOX_DEFAULT_ID
             else -> null
         }
 
@@ -226,6 +258,7 @@ data class LiveServiceProfile(
             QWEN_PROTOCOL_ID -> QWEN_DISPLAY_NAME
             GEMINI_PROTOCOL_ID -> GEMINI_DISPLAY_NAME
             VOLC_AST_PROTOCOL_ID -> VOLC_AST_DISPLAY_NAME
+            SONIOX_PROTOCOL_ID -> SONIOX_DISPLAY_NAME
             else -> null
         }
 
@@ -236,6 +269,7 @@ data class LiveServiceProfile(
             QWEN_PROTOCOL_ID -> qwenDefault()
             GEMINI_PROTOCOL_ID -> geminiDefault(modelID = geminiDefaultModel)
             VOLC_AST_PROTOCOL_ID -> seedLiveInterpret()
+            SONIOX_PROTOCOL_ID -> sonioxDefault()
             else -> null
         }
 
@@ -246,6 +280,7 @@ data class LiveServiceProfile(
             QWEN_DEFAULT_ID -> qwenDefault()
             GEMINI_DEFAULT_ID -> geminiDefault(modelID = geminiDefaultModel)
             VOLC_AST_DEFAULT_ID -> seedLiveInterpret()
+            SONIOX_DEFAULT_ID -> sonioxDefault()
             else -> null
         }
 
@@ -260,7 +295,7 @@ data class LiveServiceProfile(
     }
 }
 
-/** Fixed 3-slot built-in LiveTranslate service catalog: Qwen LiveTranslate, Gemini Live, Seed-LiveInterpret 2.0. */
+/** Fixed built-in LiveTranslate service catalog: Qwen LiveTranslate, Gemini Live, Seed-LiveInterpret 2.0, Soniox. */
 data class LiveServiceCatalog(val profiles: List<LiveServiceProfile>, val selectedID: String) {
     constructor(profile: LiveServiceProfile) : this(
         profiles = normalizeSingle(profile).first,
@@ -275,7 +310,7 @@ data class LiveServiceCatalog(val profiles: List<LiveServiceProfile>, val select
         if (profiles.any { it.id == id }) copy(selectedID = id) else this
 
     fun using(profile: LiveServiceProfile): LiveServiceCatalog {
-        val base = ensureThreeSlots(profiles)
+        val base = ensureSlots(profiles)
         val slotID = LiveServiceProfile.builtInSlotID(profile.protocolID)
         if (slotID != null) {
             val normalized = profile.copy(
@@ -299,7 +334,7 @@ data class LiveServiceCatalog(val profiles: List<LiveServiceProfile>, val select
         slotID: String = selectedID,
         geminiDefaultModel: String = LiveServiceProfile.GEMINI_DEFAULT_MODEL,
     ): LiveServiceCatalog {
-        val base = ensureThreeSlots(profiles)
+        val base = ensureSlots(profiles)
         val updated = base.map { item ->
             if (item.id == slotID) item.resetToDefault(geminiDefaultModel) else item
         }
@@ -321,14 +356,9 @@ data class LiveServiceCatalog(val profiles: List<LiveServiceProfile>, val select
                 selectedID = LiveServiceProfile.QWEN_DEFAULT_ID,
             )
 
-        private fun ensureThreeSlots(current: List<LiveServiceProfile>): List<LiveServiceProfile> {
-            val expectedIds = listOf(
-                LiveServiceProfile.QWEN_DEFAULT_ID,
-                LiveServiceProfile.GEMINI_DEFAULT_ID,
-                LiveServiceProfile.VOLC_AST_DEFAULT_ID,
-            )
-            if (current.size == 3 && current.map { it.id } == expectedIds) return current
+        private fun ensureSlots(current: List<LiveServiceProfile>): List<LiveServiceProfile> {
             val defaults = LiveServiceProfile.builtInDefaults()
+            if (current.map { it.id } == defaults.map { it.id }) return current
             return defaults.map { slot ->
                 current.firstOrNull { it.id == slot.id || it.protocolID == slot.protocolID }
                     ?.copy(id = slot.id, name = slot.name)
@@ -352,7 +382,8 @@ data class LiveServiceCatalog(val profiles: List<LiveServiceProfile>, val select
         }
 
         /**
-         * Losslessly migrates legacy multi-profile catalogs (v0.8.x / v0.9.0) into the fixed 3 built-in slots.
+         * Losslessly migrates legacy multi-profile catalogs (v0.8.x / v0.9.x) into the fixed built-in slots;
+         * a slot missing from an older catalog (Soniox) gets its defaults.
          * - Prioritizes the previously selected profile for its protocol slot.
          * - For other protocols, prefers the first valid customized profile, then first valid profile, then default.
          * - Upgrades Gemini's legacy default model ID only when it matches the exact old default constant.

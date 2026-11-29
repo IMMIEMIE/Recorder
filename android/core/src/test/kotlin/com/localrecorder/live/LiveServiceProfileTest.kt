@@ -9,13 +9,14 @@ import org.junit.Test
 class LiveServiceProfileTest {
 
     @Test
-    fun defaultCatalogHasFixedThreeBuiltInSlots() {
+    fun defaultCatalogHasFixedFourBuiltInSlots() {
         val catalog = LiveServiceCatalog.defaults()
         assertEquals(
             listOf(
                 LiveServiceProfile.QWEN_DEFAULT_ID,
                 LiveServiceProfile.GEMINI_DEFAULT_ID,
                 LiveServiceProfile.VOLC_AST_DEFAULT_ID,
+                LiveServiceProfile.SONIOX_DEFAULT_ID,
             ),
             catalog.profiles.map { it.id },
         )
@@ -24,10 +25,10 @@ class LiveServiceProfileTest {
     }
 
     @Test
-    fun legacyV080SingleEndpointMigratesLosslesslyIntoThreeSlots() {
+    fun legacyV080SingleEndpointMigratesLosslesslyIntoFourSlots() {
         val legacyJson = """{"enabled":true,"endpoint":"wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime","language":"en"}"""
         val config = LiveTranslateConfig.fromJson(legacyJson)
-        assertEquals(3, config.catalog.profiles.size)
+        assertEquals(4, config.catalog.profiles.size)
         assertEquals(LiveServiceProfile.QWEN_DEFAULT_ID, config.profile.id)
         assertEquals("wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime", config.endpoint)
         assertEquals("livetranslate:wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime", config.keyAccount)
@@ -92,6 +93,7 @@ class LiveServiceProfileTest {
                 LiveServiceProfile.QWEN_DEFAULT_ID,
                 LiveServiceProfile.GEMINI_DEFAULT_ID,
                 LiveServiceProfile.VOLC_AST_DEFAULT_ID,
+                LiveServiceProfile.SONIOX_DEFAULT_ID,
             ),
             migrated.profiles.map { it.id },
         )
@@ -211,7 +213,7 @@ class LiveServiceProfileTest {
     fun builtInSlotSwitchingKeyIsolationAndConfiguredAlternativesFiltering() {
         val catalog = LiveServiceCatalog.defaults()
         val accounts = catalog.profiles.map { LiveTranslateConfig(catalog = LiveServiceCatalog(it)).keyAccount }
-        assertEquals("Each built-in service uses an isolated endpoint keyAccount", 3, accounts.toSet().size)
+        assertEquals("Each built-in service uses an isolated endpoint keyAccount", 4, accounts.toSet().size)
 
         val savedKeys = mutableSetOf("livetranslate:" + LiveServiceProfile.qwenDefault().endpoint)
         val hasKey: (LiveServiceProfile) -> Boolean = { profile ->

@@ -1,7 +1,11 @@
 package com.localrecorder.shengjian
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -35,6 +39,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import com.localrecorder.live.LiveServiceGuide
 import com.localrecorder.live.LiveServiceProfile
 import com.localrecorder.live.LiveTranslateConfig
 import com.localrecorder.shengjian.ui.theme.Design
@@ -78,6 +84,7 @@ internal fun LiveServiceCardSelector(
             val subtitleRes = when {
                 item.isGeminiLive -> R.string.service_subtitle_gemini
                 item.isVolcAst -> R.string.service_subtitle_volc
+                item.isSoniox -> R.string.service_subtitle_soniox
                 else -> R.string.service_subtitle_qwen
             }
 
@@ -155,6 +162,107 @@ internal fun LiveServiceCardSelector(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Localized texts of a built-in service card; the URL and protocol facts come from [LiveServiceGuide]. */
+private class ServiceGuideTexts(
+    val tags: List<Int>,
+    @StringRes val summary: Int,
+    @StringRes val fields: Int,
+)
+
+private fun serviceGuideTexts(profile: LiveServiceProfile): ServiceGuideTexts = when {
+    profile.isSoniox -> ServiceGuideTexts(
+        listOf(R.string.tag_fast_soniox, R.string.tag_network_overseas, R.string.tag_subtitles_only),
+        R.string.service_summary_soniox, R.string.service_prompt_fields_soniox,
+    )
+    profile.isVolcAst -> ServiceGuideTexts(
+        listOf(R.string.tag_precision_volc, R.string.tag_network_cn_direct, R.string.tag_speech_voice_clone),
+        R.string.service_summary_volc, R.string.service_prompt_fields_volc,
+    )
+    profile.isGeminiLive -> ServiceGuideTexts(
+        listOf(R.string.tag_precision_gemini, R.string.tag_network_google, R.string.tag_speech_supported),
+        R.string.service_summary_gemini, R.string.service_prompt_fields_gemini,
+    )
+    else -> ServiceGuideTexts(
+        listOf(R.string.tag_precision_qwen, R.string.tag_network_multi_region, R.string.tag_speech_supported),
+        R.string.service_summary_qwen, R.string.service_prompt_fields_qwen,
+    )
+}
+
+/**
+ * Capability tags, a one-line summary, the official guide link and the "copy prompt for AI" button of the
+ * selected service. The prompt is a static template in the interface language; it never contains a key.
+ */
+@Composable
+internal fun LiveServiceGuidePanel(profile: LiveServiceProfile) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val texts = serviceGuideTexts(profile)
+    var copied by remember(profile.id) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(2_000)
+            copied = false
+        }
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            texts.tags.forEach { tag ->
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceContainerLow,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
+                ) {
+                    Text(
+                        stringResource(tag),
+                        style = Design.caption.copy(fontWeight = FontWeight.Medium),
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+        Text(stringResource(texts.summary), style = Design.caption, color = colors.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(
+                onClick = {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(LiveServiceGuide.guideUrl(profile))))
+                    } catch (_: ActivityNotFoundException) {
+                        // No browser installed; the link is also part of the copied prompt.
+                    }
+                },
+                modifier = Modifier.heightIn(min = 40.dp),
+            ) {
+                Text(stringResource(R.string.service_guide_link), style = Design.caption.copy(fontWeight = FontWeight.Medium))
+            }
+            TextButton(
+                onClick = {
+                    val prompt = LiveServiceGuide.prompt(
+                        profile,
+                        context.getString(R.string.service_ai_prompt_template),
+                        context.getString(texts.fields),
+                    )
+                    context.getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.service_ai_prompt_clipboard), prompt))
+                    copied = true
+                },
+                modifier = Modifier.heightIn(min = 40.dp),
+            ) {
+                Glyph(if (copied) R.drawable.ic_check_circle else R.drawable.ic_content_copy, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    stringResource(if (copied) R.string.copied else R.string.service_copy_ai_prompt),
+                    style = Design.caption.copy(fontWeight = FontWeight.Medium),
+                )
             }
         }
     }
@@ -280,7 +388,7 @@ internal fun LiveServiceAdvancedSettings(
                     onEdit(profile.copy(appKey = it))
                 }
                 Text(stringResource(R.string.app_key_hint), style = Design.caption, color = colors.onSurfaceVariant)
-            } else if (!profile.isGeminiLive) {
+            } else if (!profile.isGeminiLive && !profile.isSoniox) {
                 val vad = profile.turnDetection == "server_vad"
                 OutlinedButton(
                     onClick = { onEdit(profile.copy(turnDetection = if (vad) "speaker_detection" else "server_vad")) },

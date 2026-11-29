@@ -149,6 +149,20 @@ class LiveSessionTest {
     }
 
     @Test
+    fun textOnlyServiceKeepsTheSpeechPreferenceButNeverStartsSpeech() {
+        val device = Device()
+        val soniox = LiveTranslateConfig(catalog = LiveServiceCatalog(LiveServiceProfile.sonioxDefault()), audioOutput = true)
+        device.record(soniox)
+        assertFalse(device.transport.config!!.audioOutput)
+        assertTrue(device.speeches.isEmpty())
+        // Saving settings again with the preference on does not reconnect for speech that cannot play.
+        device.session.setPreferences(soniox, reconnect = true)
+        device.advance(5_000)
+        assertEquals(1, device.transports.size)
+        assertTrue(device.speeches.isEmpty())
+    }
+
+    @Test
     fun hotLanguageSwitchCoalescesAndKeepsOldUtteranceInTheConfirmedLanguage() {
         val device = Device()
         device.record()

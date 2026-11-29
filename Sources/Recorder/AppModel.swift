@@ -67,7 +67,7 @@ final class AppModel: ObservableObject {
     var shouldShowEchoHint: Bool {
         guard !headphonesConnected else { return false }
         return audioSource == AudioInputSource.systemMix.rawValue
-            || (liveEnabled && liveConfiguration.audioOutput && audioSource == AudioInputSource.microphone.rawValue)
+            || (liveEnabled && liveConfiguration.speechOutputActive && audioSource == AudioInputSource.microphone.rawValue)
     }
     @Published var modelID = "mlx-community/Qwen3-ASR-1.7B-bf16"
     @Published var asrProvider = "local"
@@ -1195,7 +1195,8 @@ extension AppModel {
     private func connectLive(test: Bool, configuration draft: LiveTranslateConfiguration? = nil, draftKey: String = "") {
         let attempt = UUID(); liveAttempt = attempt
         let currentSession = test ? UUID().uuidString : session
-        let configuration = draft ?? liveConfiguration
+        // A text-only provider (Soniox) keeps the saved speech preference for the other services but plays nothing.
+        let configuration = (draft ?? liveConfiguration).withProviderCapabilities()
         let client: any LiveTranslationSession
         if let factory = liveSessionFactory { client = factory(configuration.provider) }
         else if configuration.provider == .qwenCloud {

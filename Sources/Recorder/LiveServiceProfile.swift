@@ -23,6 +23,13 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
     static let volcAstDefaultEndpoint = "wss://openspeech.bytedance.com/api/v4/ast/v2/translate"
     static let volcAstDefaultResourceID = "volc.service_type.10053"
 
+    static let sonioxDefaultID = "soniox-default"
+    static let sonioxDisplayName = "Soniox"
+    static let sonioxProtocolID = SonioxProtocol.protocolID
+    static let sonioxVersion = SonioxProtocol.version
+    static let sonioxDefaultEndpoint = SonioxProtocol.defaultEndpoint
+    static let sonioxDefaultModelID = SonioxProtocol.defaultModelID
+
     static let supportedSourceLanguages: [(String, String)] = [
         ("", "自动"),
         ("zhen", "中英双语 (zhen)"),
@@ -46,10 +53,14 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
 
     var isGeminiLive: Bool { protocolID == Self.geminiProtocolID }
     var isVolcAst: Bool { protocolID == Self.volcAstProtocolID }
+    var isSoniox: Bool { protocolID == Self.sonioxProtocolID }
+    /// Soniox returns text only (speech-to-text translation); the others can stream translated speech.
+    var supportsSpeechOutput: Bool { !isSoniox }
 
     var protocolDisplayName: String {
         if isGeminiLive { return "Gemini Live 1.0" }
         if isVolcAst { return "Seed-LiveInterpret 2.0" }
+        if isSoniox { return "Soniox 1.0" }
         return "Qwen LiveTranslate 3.8"
     }
 
@@ -57,6 +68,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
     var serviceSubtitleKey: String {
         if isGeminiLive { return "海外多语 · 原生同传" }
         if isVolcAst { return "字节火山 · 音色复刻" }
+        if isSoniox { return "极速档 · 仅字幕" }
         return "国内直连 · 实时同传"
     }
 
@@ -102,8 +114,19 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         )
     }
 
+    static func sonioxDefault() -> LiveServiceProfile {
+        LiveServiceProfile(
+            id: sonioxDefaultID,
+            name: sonioxDisplayName,
+            endpoint: sonioxDefaultEndpoint,
+            modelID: sonioxDefaultModelID,
+            protocolID: sonioxProtocolID,
+            version: sonioxVersion
+        )
+    }
+
     static func builtInDefaults(geminiDefaultModel: String = geminiDefaultModelID) -> [LiveServiceProfile] {
-        [qwenDefault(), geminiDefault(modelID: geminiDefaultModel), seedLiveInterpret()]
+        [qwenDefault(), geminiDefault(modelID: geminiDefaultModel), seedLiveInterpret(), sonioxDefault()]
     }
 
     static func builtInSlotID(for protocolID: String) -> String? {
@@ -111,6 +134,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         case qwenProtocolID: return qwenDefaultID
         case geminiProtocolID: return geminiDefaultID
         case volcAstProtocolID: return volcAstDefaultID
+        case sonioxProtocolID: return sonioxDefaultID
         default: return nil
         }
     }
@@ -120,6 +144,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         case qwenProtocolID: return qwenDisplayName
         case geminiProtocolID: return geminiDisplayName
         case volcAstProtocolID: return volcAstDisplayName
+        case sonioxProtocolID: return sonioxDisplayName
         default: return nil
         }
     }
@@ -132,6 +157,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         case qwenProtocolID: return qwenDefault()
         case geminiProtocolID: return geminiDefault(modelID: geminiDefaultModel)
         case volcAstProtocolID: return seedLiveInterpret()
+        case sonioxProtocolID: return sonioxDefault()
         default: return nil
         }
     }
@@ -144,6 +170,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         case qwenDefaultID: return qwenDefault()
         case geminiDefaultID: return geminiDefault(modelID: geminiDefaultModel)
         case volcAstDefaultID: return seedLiveInterpret()
+        case sonioxDefaultID: return sonioxDefault()
         default: return nil
         }
     }
@@ -170,7 +197,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
                 || !sourceLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !appKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        if isGeminiLive {
+        if isGeminiLive || isSoniox {
             return endpointCustomized || modelCustomized
         }
         return endpointCustomized || modelCustomized
@@ -199,6 +226,12 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
             targetEndpoint = Self.volcAstDefaultEndpoint
             targetModel = Self.volcAstDefaultResourceID
             targetName = Self.volcAstDisplayName
+        case Self.sonioxProtocolID:
+            next.protocolID = Self.sonioxProtocolID
+            targetVersion = Self.sonioxVersion
+            targetEndpoint = Self.sonioxDefaultEndpoint
+            targetModel = Self.sonioxDefaultModelID
+            targetName = Self.sonioxDisplayName
         default:
             next.protocolID = Self.qwenProtocolID
             targetVersion = Self.qwenVersion
@@ -208,14 +241,15 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         }
         next.version = targetVersion
 
-        let knownEndpoints = [Self.qwenDefaultEndpoint, Self.geminiDefaultEndpoint, Self.volcAstDefaultEndpoint]
+        let knownEndpoints = [Self.qwenDefaultEndpoint, Self.geminiDefaultEndpoint, Self.volcAstDefaultEndpoint, Self.sonioxDefaultEndpoint]
         let knownModels = [
             Self.qwenDefaultModelID,
             Self.geminiDefaultModelID,
             Self.legacyGeminiDefaultModelID,
             Self.volcAstDefaultResourceID,
+            Self.sonioxDefaultModelID,
         ]
-        let knownNames = [Self.qwenDisplayName, Self.geminiDisplayName, Self.volcAstDisplayName]
+        let knownNames = [Self.qwenDisplayName, Self.geminiDisplayName, Self.volcAstDisplayName, Self.sonioxDisplayName]
 
         let trimmedEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedEndpoint.isEmpty || knownEndpoints.contains(trimmedEndpoint) {
@@ -245,6 +279,9 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         if isVolcAst {
             return SeedLiveInterpretSession(client: SeedLiveInterpretClient(allowLocalhost: allowLocalhost))
         }
+        if isSoniox {
+            return SonioxLiveSession(allowLocalhost: allowLocalhost)
+        }
         return QwenLiveTranslationSession(client: clientFactory())
     }
 
@@ -252,6 +289,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         let supportedProtocol = (protocolID == Self.qwenProtocolID && version == Self.qwenVersion)
             || (protocolID == Self.geminiProtocolID && version == Self.geminiVersion)
             || (protocolID == Self.volcAstProtocolID && version == Self.volcAstVersion)
+            || (protocolID == Self.sonioxProtocolID && version == Self.sonioxVersion)
         guard supportedProtocol, inputFormat == "pcm" else {
             throw AIError.message("此协议版本或上行音频格式尚不受支持")
         }
@@ -268,7 +306,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
             guard trimmedAppKey.isEmpty || trimmedAppKey.utf8.allSatisfy({ (33...126).contains($0) }) else {
                 throw AIError.message("App Key 格式无效，请重新填写")
             }
-        } else if !isGeminiLive {
+        } else if !isGeminiLive && !isSoniox {
             guard ["server_vad", "speaker_detection"].contains(turnDetection),
                   (0...1).contains(threshold), (1...60000).contains(silenceMS) else {
                 throw AIError.message("请检查断句方式、阈值及静音时长")
@@ -346,7 +384,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
     }
 }
 
-/// Fixed 3-slot built-in LiveTranslate service catalog: Qwen LiveTranslate, Gemini Live, Seed-LiveInterpret 2.0.
+/// Fixed built-in LiveTranslate service catalog: Qwen LiveTranslate, Gemini Live, Seed-LiveInterpret 2.0, Soniox.
 struct LiveServiceCatalog: Codable, Equatable {
     private(set) var selectedID: String
     private(set) var profiles: [LiveServiceProfile]
@@ -405,7 +443,8 @@ struct LiveServiceCatalog: Codable, Equatable {
         profiles[index] = profiles[index].resetToDefault(geminiDefaultModel: geminiDefaultModel)
     }
 
-    /// Losslessly migrates legacy multi-profile catalogs (v0.8.x / v0.9.0) into the fixed 3 built-in slots.
+    /// Losslessly migrates legacy multi-profile catalogs (v0.8.x / v0.9.x) into the fixed built-in slots;
+    /// a slot missing from an older catalog (Soniox) gets its defaults.
     /// - Prioritizes the previously selected profile for its protocol slot.
     /// - For other protocols, prefers the first valid customized profile, then first valid profile, then default.
     /// - Upgrades Gemini's legacy default model ID only when it matches the exact old default constant.

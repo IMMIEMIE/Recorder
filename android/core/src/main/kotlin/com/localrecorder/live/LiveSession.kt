@@ -247,7 +247,7 @@ class LiveSession(
         plannedHandoff: Boolean = false, recoverInitial: Boolean = false,
     ) {
         if (snapshot.state != SessionState.IDLE) return
-        this.config = config
+        this.config = config.withProviderCapabilities()
         this.key = key
         this.autoReconnect = autoReconnect
         this.recoverInitial = recoverInitial
@@ -298,7 +298,8 @@ class LiveSession(
     fun sourceRowKey(id: String): String = "$epoch:$id"
 
     /** Local playback and reconnect settings take effect immediately; negotiated wire settings use a paced handoff. */
-    fun setPreferences(next: LiveTranslateConfig, reconnect: Boolean) {
+    fun setPreferences(requested: LiveTranslateConfig, reconnect: Boolean) {
+        val next = requested.withProviderCapabilities()
         autoReconnect = reconnect
         if (next.profile.id != config.profile.id || next.endpoint != config.endpoint ||
             snapshot.state !in setOf(SessionState.CONNECTING, SessionState.RECORDING, SessionState.RECONNECTING)) return
@@ -436,7 +437,7 @@ class LiveSession(
         debounceComplete = false
         firstSwitchRow = null
         detach()
-        config = next
+        config = next.withProviderCapabilities()
         key = credential
         quiet = false
         val switchCause = LiveMessage.CauseProfileSwitch(next.profile.name)

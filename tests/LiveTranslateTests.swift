@@ -49,7 +49,7 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--read-profile" {
             let suite = UserDefaults(suiteName: CommandLine.arguments[2])!
             let saved = LiveTranslateConfiguration.load(defaults: suite)
-            try check(saved.profile.id == CommandLine.arguments[3] && saved.catalog.profiles.count == 3, "selection in new process")
+            try check(saved.profile.id == CommandLine.arguments[3] && saved.catalog.profiles.count == 4, "selection in new process")
             try check(try APIKeyStore.read(endpoint: saved.keyAccount) == CommandLine.arguments[4],
                       "credential in new process")
             return
@@ -280,7 +280,8 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             LiveServiceProfile.qwenDefaultID,
             LiveServiceProfile.geminiDefaultID,
             LiveServiceProfile.volcAstDefaultID,
-        ], "legacy single-endpoint config migrates into fixed 3 built-in slots")
+            LiveServiceProfile.sonioxDefaultID,
+        ], "legacy single-endpoint config migrates into fixed 4 built-in slots")
         var qwenSlot = profileApp.liveProfile
         qwenSlot.modelID = "model-a"; qwenSlot.threshold = 0.4; qwenSlot.silenceMS = 600
         var geminiSlot = LiveServiceProfile.geminiDefault()
@@ -306,7 +307,7 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             try reopen.run(); reopen.waitUntilExit()
             try check(reopen.terminationStatus == 0, "restarted process restored selected profile")
             let restored = LiveTranslateConfiguration.load(defaults: profileDefaults)
-            try check(restored.catalog.profiles == [qwenSlot, geminiSlot, volcSlot] && restored.profile == profile, "restore exact selection")
+            try check(restored.catalog.profiles == [qwenSlot, geminiSlot, volcSlot, LiveServiceProfile.sonioxDefault()] && restored.profile == profile, "restore exact selection")
             profileApp.testLiveConnection()
             try await profileWait.wait { !profileApp.liveTesting }
             try check(profileApp.liveMessage.contains("连接成功") && profileApp.finalText.count == index, "silent profile probe")
@@ -340,7 +341,7 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         try check(!profileApp.liveMessage.contains("成功") && !profileApp.liveMessage.contains("mock-"), "model failure is safe")
         try check(LiveTranslateConfiguration.load(defaults: profileDefaults).profile == qwenSlot, "failed test preserves saved model")
         print("PASS: per-address API key files, read back by a restarted process")
-        print("PASS: migrated credential account, 3-slot built-in selection, shared handshake, recording and failed draft isolation")
+        print("PASS: migrated credential account, 4-slot built-in selection, shared handshake, recording and failed draft isolation")
         let mockConfig = LiveTranslateConfiguration(enabled: true, endpoint: base + "/ok")
         defaults.set(try JSONEncoder().encode(mockConfig), forKey: "livetranslate.configuration.v1")
         var clients: [LiveTranslateClient] = []
@@ -577,6 +578,7 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         // MARK: - Gemini Live API tests
         try await runGeminiLiveTests(audioURL: audioURL)
         try await runSeedLiveInterpretTests(qwenBase: base, audioURL: audioURL)
+        try await runSonioxTests(qwenBase: base, audioURL: audioURL)
     }
 
     @MainActor static func runBuiltInServiceMigrationTests() throws {
@@ -586,7 +588,8 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             LiveServiceProfile.qwenDefaultID,
             LiveServiceProfile.geminiDefaultID,
             LiveServiceProfile.volcAstDefaultID,
-        ], "default catalog has fixed 3 built-in slots")
+            LiveServiceProfile.sonioxDefaultID,
+        ], "default catalog has fixed 4 built-in slots")
         try check(defaultCatalog.selectedID == LiveServiceProfile.qwenDefaultID, "Qwen is selected by default")
         try check(defaultCatalog.profile(id: LiveServiceProfile.geminiDefaultID)?.modelID == GeminiLiveProtocol.defaultModelID,
                   "Gemini default model references GeminiLiveProtocol.defaultModelID")
@@ -652,7 +655,8 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             LiveServiceProfile.qwenDefaultID,
             LiveServiceProfile.geminiDefaultID,
             LiveServiceProfile.volcAstDefaultID,
-        ], "migrated catalog converges to fixed 3 built-in slots")
+            LiveServiceProfile.sonioxDefaultID,
+        ], "migrated catalog converges to fixed 4 built-in slots; Soniox gets its defaults")
         try check(migratedConfig.catalog.selectedID == LiveServiceProfile.qwenDefaultID, "selected qwen2 maps to qwen-default")
         try check(migratedConfig.profile.name == LiveServiceProfile.qwenDisplayName, "canonical Qwen display name restored")
         try check(migratedConfig.profile.endpoint == "wss://ws-cn-shanghai.aliyuncs.com/api-ws/v1/realtime"
@@ -740,7 +744,7 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
                   "resetting does not delete saved API key")
         try check(migApp.hasLiveKey(for: LiveServiceProfile.qwenDefault()), "hasLiveKey reflects saved key on restored default endpoint")
         try check(!migApp.hasLiveKey(for: LiveServiceProfile.geminiDefault()), "unconfigured Gemini reports no key")
-        print("PASS: fixed 3-slot catalog migration, legacy Gemini model upgrade, resetToDefault isolation and configured-key filtering")
+        print("PASS: fixed 4-slot catalog migration, legacy Gemini model upgrade, resetToDefault isolation and configured-key filtering")
     }
 
     @MainActor static func runGeminiLiveTests(audioURL: URL) async throws {
@@ -1526,6 +1530,208 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         try check(app.liveKeyInput.isEmpty, "switching protocol clears draft liveKeyInput")
         print("PASS: Seed-LiveInterpret 2.0 Protobuf codec, auth modes, S2T/S2S, OggS guard, errors, and AppModel Qwen<->Seed switching")
     }
+
+    @MainActor static func runSonioxTests(qwenBase: String, audioURL: URL) async throws {
+        guard let sonioxBase = ProcessInfo.processInfo.environment["RECORDER_SONIOX_MOCK"] else {
+            throw LiveTestError(message: "Use scripts/test_livetranslate.sh (RECORDER_SONIOX_MOCK missing)")
+        }
+        func waitFor(_ condition: () -> Bool) async throws {
+            for _ in 0..<800 {
+                if condition() { return }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            throw LiveTestError(message: "Timed out waiting for Soniox mock fixture")
+        }
+        func token(_ text: String, final: Bool = true, translated: Bool = false, start: Int? = nil, end: Int? = nil) -> [String: Any] {
+            var value: [String: Any] = ["text": text, "is_final": final, "translation_status": translated ? "translation" : "original"]
+            if let start { value["start_ms"] = start }
+            if let end { value["end_ms"] = end }
+            return value
+        }
+
+        // 1. Profile slot, protocol switch, URL rules and speech capability.
+        let soniox = LiveServiceProfile.sonioxDefault()
+        try check(soniox.isSoniox && soniox.version == "1.0" && soniox.modelID == "stt-rt-v6"
+                  && soniox.endpoint == "wss://stt-rt.soniox.com/transcribe-websocket", "Soniox defaults")
+        try soniox.validate()
+        try check(!soniox.supportsSpeechOutput && LiveServiceProfile.qwenDefault().supportsSpeechOutput, "Soniox is text only")
+        let switched = LiveServiceProfile().switchingProtocol(to: LiveServiceProfile.sonioxProtocolID)
+        try check(switched == LiveServiceProfile(id: LiveServiceProfile.qwenDefaultID, name: LiveServiceProfile.sonioxDisplayName,
+                                                 endpoint: SonioxProtocol.defaultEndpoint, modelID: SonioxProtocol.defaultModelID,
+                                                 protocolID: SonioxProtocol.protocolID, version: SonioxProtocol.version),
+                  "switching to Soniox fills its defaults")
+        try check(LiveServiceProfile.builtInDefault(forSlotID: LiveServiceProfile.sonioxDefaultID) == soniox
+                  && soniox.resetToDefault() == soniox && !soniox.isCustomizedFromDefault(), "Soniox reset/default")
+        var config = LiveTranslateConfiguration(enabled: true, language: "ja", audioOutput: true)
+        config.catalog.use(soniox)
+        try check(try config.url().absoluteString == SonioxProtocol.defaultEndpoint, "Soniox URL has no query")
+        for bad in [SonioxProtocol.defaultEndpoint + "?api_key=secret", "https://stt-rt.soniox.com/transcribe-websocket"] {
+            var badConfig = config; var profile = soniox; profile.endpoint = bad; badConfig.catalog.use(profile)
+            try check((try? badConfig.url()) == nil, "unsafe Soniox URL rejected: \(bad)")
+        }
+        try check(config.audioOutput && !config.speechOutputActive && !config.withProviderCapabilities().audioOutput,
+                  "speech preference kept, but inactive for Soniox")
+        var qwenConfig = config; qwenConfig.catalog.select(id: LiveServiceProfile.qwenDefaultID)
+        try check(qwenConfig.speechOutputActive && qwenConfig.withProviderCapabilities().audioOutput, "speech returns with Qwen")
+        let start = SonioxProtocol.startRequest(configuration: config)
+        let translation = start["translation"] as? [String: Any]
+        try check(start["api_key"] == nil && start["model"] as? String == "stt-rt-v6" && start["audio_format"] as? String == "pcm_s16le"
+                  && start["sample_rate"] as? Int == 16000 && start["num_channels"] as? Int == 1
+                  && start["enable_endpoint_detection"] as? Bool == true
+                  && translation?["type"] as? String == "one_way" && translation?["target_language"] as? String == "ja",
+                  "Soniox start request")
+
+        // 2. Token reducer: non-final tokens are replaced, finals accumulate, <end> closes a row,
+        // a late final translation attaches to the closed row, finish closes the open row.
+        do {
+            var reducer = SonioxTokenReducer()
+            var updates = reducer.consume([token("Hel", final: false, start: 0, end: 120)])
+            try check(updates.map(\.source) == ["Hel"] && updates[0].committed == false, "non-final source shown")
+            updates = reducer.consume([token("Hello", start: 0, end: 300), token(" wor", final: false, start: 320),
+                                       token("你", final: false, translated: true)])
+            try check(updates.last?.source == "Hello wor" && updates.last?.translation == "你", "non-final tail replaced, not appended")
+            updates = reducer.consume([token(" world.", start: 320, end: 600), token("你好，", translated: true),
+                                       token("<end>"), token("By", final: false, start: 1000)])
+            try check(updates.count == 2 && updates[0].segmentID == "soniox-1" && updates[0].committed
+                      && updates[0].source == "Hello world." && updates[0].translation == "你好，"
+                      && updates[0].startSample == 0 && updates[0].endSample == 600 * 16, "<end> closes the row")
+            try check(updates[1].segmentID == "soniox-2" && updates[1].source == "By" && updates[1].startSample == 1000 * 16,
+                      "speech after <end> opens the next row")
+            updates = reducer.consume([token("世界🌏。", translated: true)])
+            try check(updates.count == 1 && updates[0].segmentID == "soniox-1" && updates[0].translation == "你好，世界🌏。"
+                      && updates[0].committed, "late translation joins the closed row")
+            try check(reducer.consume([token("Bye.", start: 1000, end: 1300)]).last?.source == "Bye.", "tail source")
+            updates = reducer.finishAll()
+            try check(updates.count == 1 && updates[0].segmentID == "soniox-2" && updates[0].committed, "finish closes the open row")
+            try check(reducer.finishAll().isEmpty && reducer.consume([token("<end>")]).isEmpty, "empty rows are never published")
+            let revisions = [reducer.revision]
+            try check(revisions[0] > 0, "revisions increase")
+        }
+
+        // 3. Error classification never echoes the server message.
+        try check(SonioxProtocol.classifyError(code: 429, type: "limit_exceeded", message: "").kind == .rateLimited, "429 rate limited")
+        try check(SonioxProtocol.classifyError(code: nil, type: "max_concurrent_connections_reached", message: "").kind == .rateLimited, "connections limit")
+        try check(SonioxProtocol.classifyError(code: 401, type: "unauthenticated", message: "mock-soniox").message.contains("API Key"), "auth error")
+        try check(SonioxProtocol.classifyError(code: 402, type: "organization_balance_exhausted", message: "").message.contains("额度"), "balance error")
+
+        // 4. Sessions against the mock service.
+        func makeConfig(_ route: String, language: String = "zh") -> LiveTranslateConfiguration {
+            var cfg = LiveTranslateConfiguration(enabled: true, language: language)
+            cfg.catalog.use(LiveServiceProfile.sonioxDefault().with(endpoint: sonioxBase + route))
+            return cfg
+        }
+        do {
+            let session = SonioxLiveSession(allowLocalhost: true)
+            var ready = false, ended = false, endError: String? = "pending"
+            session.onReady = { ready = true; session.finish() }
+            session.onEnd = { endError = $0; ended = true }
+            try session.start(configuration: makeConfig("/expect-lang/ja", language: "ja"), key: "mock-soniox", sessionID: "s1")
+            try await waitFor { ended }
+            try check(ready && endError == nil, "connection test: start accepted, pong confirms, no audio sent")
+        }
+        for (route, language) in [("/expect-lang/ja", "zh"), ("/unauthorized", "zh")] {
+            let session = SonioxLiveSession(allowLocalhost: true)
+            var ready = false, ended = false, endError: String?
+            session.onReady = { ready = true }
+            session.onEnd = { endError = $0; ended = true }
+            try session.start(configuration: makeConfig(route, language: language), key: "mock-soniox", sessionID: "s2")
+            try await waitFor { ended }
+            try check(!ready && endError != nil && !endError!.contains("mock-soniox"), "connection test fails before ready: \(route)")
+        }
+        for (route, finishes) in [("/ok", true), ("/no-finished", true)] {
+            let session = SonioxLiveSession(allowLocalhost: true)
+            var ready = false, ended = false, endError: String? = "pending"
+            var rows: [String: LiveTranslationUpdate] = [:]
+            session.onReady = { ready = true }
+            session.onEvent = { if case .update(let u) = $0 { rows[u.segmentID] = u } }
+            session.onEnd = { endError = $0; ended = true }
+            try session.start(configuration: makeConfig(route), key: "mock-soniox", sessionID: "s3")
+            try await waitFor { ready || ended }
+            try check(ready && session.append(Data(repeating: 0, count: 3200)), "audio accepted: \(route)")
+            try await waitFor { rows["soniox-1"]?.translation == "你好，世界🌏。" }
+            if finishes { session.finish() }
+            try await waitFor { ended }
+            try check(endError == nil && rows["soniox-1"]?.committed == true && rows["soniox-1"]?.source == "Hello world."
+                      && rows["soniox-2"]?.source == "Bye." && rows["soniox-2"]?.translation == "再见。" && rows["soniox-2"]?.committed == true,
+                      "rows paired and tail finalized: \(route)")
+        }
+        for (route, rateLimited) in [("/error-frame/429", true), ("/error-frame/401", false), ("/error-frame/402", false)] {
+            let session = SonioxLiveSession(allowLocalhost: true)
+            var ready = false, ended = false, endError: String?
+            session.onReady = { ready = true }
+            session.onEnd = { endError = $0; ended = true }
+            try session.start(configuration: makeConfig(route), key: "mock-soniox", sessionID: "s4")
+            try await waitFor { ready || ended }
+            try check(ready && session.append(Data(repeating: 0, count: 640)), "ready before error: \(route)")
+            try await waitFor { ended }
+            try check(endError != nil && !endError!.contains("mock-soniox") && (session.endKind == .rateLimited) == rateLimited,
+                      "error frame classified: \(route)")
+        }
+        do {
+            let session = SonioxLiveSession(finishTimeout: 0.5, allowLocalhost: true)
+            var ready = false, ended = false, endError: String?
+            var last: LiveTranslationUpdate?
+            session.onReady = { ready = true }
+            session.onEvent = { if case .update(let u) = $0 { last = u } }
+            session.onEnd = { endError = $0; ended = true }
+            try session.start(configuration: makeConfig("/hang-on-finish"), key: "mock-soniox", sessionID: "s5")
+            try await waitFor { ready }
+            _ = session.append(Data(repeating: 0, count: 640))
+            try await waitFor { last?.segmentID == "soniox-2" || last?.translation == "你好，世界🌏。" }
+            session.finish()
+            try await waitFor { ended }
+            try check(endError?.contains("尾句处理超时") == true, "finish timeout keeps text and reports it")
+        }
+
+        // 5. The guide prompt is a static template: the service's own fields, no saved key.
+        try APIKeyStore.save("mock-soniox", endpoint: "livetranslate:" + sonioxBase + "/ok")
+        for profile in LiveServiceProfile.builtInDefaults() {
+            let guide = LiveServiceGuide.forProfile(profile)
+            let prompt = guide.prompt(serviceName: profile.name) { $0 }
+            try check(prompt.contains("「\(profile.name)」") && prompt.contains(guide.protocolLine) && prompt.contains(guide.guideURL.absoluteString)
+                      && prompt.contains(guide.fields) && !prompt.contains("mock-soniox") && !prompt.contains("%"),
+                      "prompt for \(profile.name)")
+            try check(guide.tags.count == 3 && guide.guideURL.scheme == "https", "guide for \(profile.name)")
+        }
+        try check(LiveServiceGuide.forProfile(soniox).tags.contains("仅字幕"), "Soniox card says subtitles only")
+
+        // 6. AppModel end-to-end: test connection, record a file, keep the speech preference for the other services.
+        let suite = "recorder.soniox.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let qwenProfile = LiveServiceProfile(id: LiveServiceProfile.qwenDefaultID, name: LiveServiceProfile.qwenDisplayName, endpoint: qwenBase + "/ok")
+        let sonioxProfile = LiveServiceProfile.sonioxDefault().with(endpoint: sonioxBase + "/ok")
+        try APIKeyStore.save("mock-only", endpoint: "livetranslate:" + qwenProfile.endpoint)
+        var initial = LiveTranslateConfiguration(enabled: true, language: "zh", audioOutput: true)
+        initial.catalog.use(qwenProfile)
+        initial.catalog.use(sonioxProfile)
+        try initial.save(defaults: defaults, allowLocalhost: true)
+        let sessionDir = FileManager.default.temporaryDirectory.appendingPathComponent("soniox-sessions-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: sessionDir) }
+        let store = SessionStore(directory: sessionDir)
+        let app = AppModel(defaults: defaults, integrateSystem: false, liveAllowLocalhost: true,
+                           liveClientFactory: { LiveTranslateClient(allowLocalhost: true) },
+                           liveKeyReader: { try APIKeyStore.read(endpoint: $0) }, sessionStore: store)
+        defer { app.shutdown() }
+        app.audioSource = "file"; app.audioFileURL = audioURL
+        try check(app.liveProfile.isSoniox && app.liveAudioOutput && !app.liveConfiguration.speechOutputActive,
+                  "Soniox selected; saved speech preference kept but inactive")
+        app.testLiveConnection()
+        try await waitFor { !app.liveTesting }
+        try check(app.liveMessage.contains("连接成功") && app.finalText.isEmpty, "AppModel Soniox connection test")
+        app.start()
+        try await waitFor { app.finalText.count == 2 && app.state == "ready" }
+        try check(app.finalText.map(\.text) == ["Hello world.", "Bye."] && app.finalText.map(\.translation) == ["你好，世界🌏。", "再见。"]
+                  && !app.livePlaying, "AppModel Soniox recording pairs rows, plays nothing")
+        try check(store.list().singleOrNil?.rows.count == 2, "Soniox rows saved")
+        app.selectLiveProfile(qwenProfile.id)
+        try check(app.liveConfiguration.speechOutputActive, "speech preference returns with Qwen")
+        print("PASS: Soniox protocol, token reducer, errors, guide prompts, AppModel recording and speech gating")
+    }
+}
+
+private extension LiveServiceProfile {
+    func with(endpoint: String) -> LiveServiceProfile { var copy = self; copy.endpoint = endpoint; return copy }
 }
 
 private extension Array {

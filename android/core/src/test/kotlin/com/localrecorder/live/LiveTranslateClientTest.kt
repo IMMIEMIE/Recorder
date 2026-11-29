@@ -322,7 +322,7 @@ class LiveTranslateClientTest {
         for (profile in listOf(a, b, c, a)) {
             config = LiveTranslateConfig.fromJson(config.copy(catalog = config.catalog.using(profile), audioOutput = profile.modelID == "model+b").toJson())
             assertEquals(profile, config.profile)
-            assertEquals(3, config.catalog.profiles.size)
+            assertEquals(4, config.catalog.profiles.size)
             assertFalse(config.toJson().contains("mock-only"))
             val key = keys.getValue(config.keyAccount)
             val probe = Probe()
