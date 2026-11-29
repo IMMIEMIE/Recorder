@@ -11,6 +11,10 @@ from urllib.parse import urlsplit
 
 dropped = set()
 
+# Official Volcengine / BytePlus AST 2.0 streams 24 kHz mono IEEE 754 Float32 LE PCM ([-1.0, 1.0]).
+# [-1.0, -0.5, 0.0, 0.5, 1.0, 0.25] x 400 = 2400 Float32 samples (9600 bytes -> 4800 Int16 bytes).
+MOCK_TTS_FLOAT32 = struct.pack("<6f", -1.0, -0.5, 0.0, 0.5, 1.0, 0.25) * 400
+
 
 # ── Minimal Protobuf wire helpers matching ast_service.proto ──
 
@@ -292,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
             if audio_output:
                 tgt_audio = start["target_audio"]
                 assert tgt_audio is not None and tgt_audio["format"] == "pcm"
-                assert tgt_audio["rate"] == 24000 and tgt_audio["bits"] == 16 and tgt_audio["channel"] == 1
+                assert tgt_audio["rate"] == 24000 and tgt_audio["bits"] == 0 and tgt_audio["channel"] == 1
             if route.path.startswith("/source-check/"):
                 expected_src = route.path.split("/source-check/", 1)[1]
                 assert params["source_language"] == expected_src, f"got {params['source_language']!r}, expected {expected_src!r}"
@@ -366,12 +370,28 @@ class Handler(BaseHTTPRequestHandler):
                             self.send_ws(encode_translate_response(350, session_id=sid))
                             if route.path == "/ogg-audio":
                                 self.send_ws(encode_translate_response(352, session_id=sid, data=b"OggS\x00\x02compressed"))
+                                self.send_ws(encode_translate_response(351, session_id=sid))
+                            elif route.path == "/ogg-audio-split":
+                                self.send_ws(encode_translate_response(352, session_id=sid, data=b"Og"))
+                                self.send_ws(encode_translate_response(352, session_id=sid, data=b"gS\x00\x02compressed"))
+                                self.send_ws(encode_translate_response(351, session_id=sid))
+                            elif route.path in ("/incomplete-audio-1", "/incomplete-audio-2", "/incomplete-audio-3"):
+                                extra = int(route.path.rsplit("-", 1)[1])
+                                self.send_ws(encode_translate_response(352, session_id=sid, data=MOCK_TTS_FLOAT32[:24] + b"\x01\x02\x03"[:extra]))
+                                self.send_ws(encode_translate_response(351, session_id=sid))
+                            elif route.path == "/incomplete-audio-no-end":
+                                self.send_ws(encode_translate_response(352, session_id=sid, data=MOCK_TTS_FLOAT32[:24] + b"\x01\x02"))
+                            elif route.path == "/incomplete-audio-next-turn":
+                                self.send_ws(encode_translate_response(352, session_id=sid, data=MOCK_TTS_FLOAT32[:24] + b"\x01\x02\x03"))
+                                self.send_ws(encode_translate_response(350, session_id=sid))
+                                self.send_ws(encode_translate_response(351, session_id=sid))
                             else:
-                                pcm_out = b"\x00\x40" * 2400  # 4800 bytes
-                                # Split on an odd byte boundary to exercise PCM16 reassembly.
-                                self.send_ws(encode_translate_response(352, session_id=sid, data=pcm_out[:2401]))
-                                self.send_ws(encode_translate_response(352, session_id=sid, data=pcm_out[2401:]))
-                            self.send_ws(encode_translate_response(351, session_id=sid))
+                                # Split across 1-, 2-, and 3-byte non-4-byte-aligned boundaries (including <4-byte opening chunks)
+                                # to exercise per-turn Float32 LE framing reassembly and conversion.
+                                splits = (0, 1, 3, 4801, 7202, 8403, len(MOCK_TTS_FLOAT32))
+                                for a, b in zip(splits, splits[1:]):
+                                    self.send_ws(encode_translate_response(352, session_id=sid, data=MOCK_TTS_FLOAT32[a:b]))
+                                self.send_ws(encode_translate_response(351, session_id=sid))
                         sent = True
                 elif ev == 102:  # FinishSession
                     if route.path == "/timeout":
@@ -385,7 +405,7 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             self.send_ws(encode_translate_response(652, session_id=sid, text="Hello world.", start_time=1200, end_time=2400))
                             self.send_ws(encode_translate_response(655, session_id=sid, text="你好，世界🌏。", start_time=1200, end_time=2400))
-                        if audio_output:
+                        if audio_output and route.path != "/incomplete-audio-no-end":
                             self.send_ws(encode_translate_response(359, session_id=sid))
                     self.send_ws(encode_translate_response(152, session_id=sid, status_code=20000000, message=f"audio_bytes={total}"))
                     return

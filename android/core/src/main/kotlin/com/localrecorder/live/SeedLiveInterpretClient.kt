@@ -12,6 +12,124 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import kotlin.math.round
+
+/**
+ * Stateful per-turn decoder for Volcengine / BytePlus Seed-LiveInterpret 2.0 24 kHz PCM output.
+ *
+ * Official AST 2.0 `target_audio` (`format = "pcm", rate = 24000`) streams mono 32-bit IEEE 754
+ * little-endian floating-point PCM (`[-1.0, 1.0]`). This decoder:
+ * - Rejects compressed Ogg containers (`"OggS"`) at the start of a turn, even across <4-byte splits,
+ *   without false positives once PCM decoding has started.
+ * - Reassembles arbitrary 1..3 byte leftovers across `TTS_RESPONSE` frames onto 4-byte sample boundaries.
+ * - Converts each IEEE 754 Float32 LE sample into signed 16-bit little-endian PCM matching macOS
+ *   bit-for-bit (`Int16 / 32768.0` symmetry, `NaN -> 0`, clamped to `[-1.0, 1.0]`, round-half-to-even).
+ */
+class VolcAstFloat32PcmDecoder {
+    sealed interface Result {
+        data class Pcm(val bytes: ByteArray) : Result {
+            override fun equals(other: Any?): Boolean = other is Pcm && bytes.contentEquals(other.bytes)
+            override fun hashCode(): Int = bytes.contentHashCode()
+        }
+
+        data object InvalidFormat : Result
+    }
+
+    companion object {
+        private val EMPTY = ByteArray(0)
+        private val OGG_MAGIC = byteArrayOf(0x4F, 0x67, 0x67, 0x53) // "OggS"
+
+        /**
+         * Converts a single IEEE 754 Float32 sample (`[-1.0, 1.0]`) to signed 16-bit PCM.
+         * `NaN -> 0`; values outside `[-1.0, 1.0]` (including `±Inf`) clamp to `[-32768, 32767]`.
+         */
+        fun floatToInt16(sample: Float): Short {
+            if (sample.isNaN()) return 0
+            val clamped = sample.toDouble().coerceIn(-1.0, 1.0)
+            val scaled = round(clamped * 32_768.0)
+            return scaled.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+
+        /** Converts [byteCount] bytes (multiple of 4) of Float32 LE PCM to Int16 LE PCM. */
+        fun convertAlignedFloat32LeToInt16Le(data: ByteArray, byteCount: Int = (data.size / 4) * 4): ByteArray {
+            val sampleCount = byteCount / 4
+            if (sampleCount <= 0) return EMPTY
+            val out = ByteArray(sampleCount * 2)
+            for (i in 0 until sampleCount) {
+                val s = i * 4
+                val bits = (data[s].toInt() and 0xFF) or
+                    ((data[s + 1].toInt() and 0xFF) shl 8) or
+                    ((data[s + 2].toInt() and 0xFF) shl 16) or
+                    ((data[s + 3].toInt() and 0xFF) shl 24)
+                val int16 = floatToInt16(Float.fromBits(bits)).toInt()
+                val d = i * 2
+                out[d] = (int16 and 0xFF).toByte()
+                out[d + 1] = ((int16 ushr 8) and 0xFF).toByte()
+            }
+            return out
+        }
+    }
+
+    private var tail = EMPTY
+    private var headerChecked = false
+    private var invalidFormat = false
+
+    val hasIncompleteBytes: Boolean get() = tail.isNotEmpty()
+
+    fun reset() {
+        tail = EMPTY
+        headerChecked = false
+        invalidFormat = false
+    }
+
+    /** Consumes a raw `TTS_RESPONSE` payload chunk and returns any complete 16-bit LE PCM samples. */
+    fun consume(raw: ByteArray): Result {
+        if (invalidFormat) return Result.InvalidFormat
+        if (raw.isEmpty()) return Result.Pcm(EMPTY)
+
+        val combined = if (tail.isEmpty()) {
+            raw
+        } else {
+            ByteArray(tail.size + raw.size).also { merged ->
+                tail.copyInto(merged, destinationOffset = 0)
+                raw.copyInto(merged, destinationOffset = tail.size)
+                tail = EMPTY
+            }
+        }
+
+        if (!headerChecked) {
+            if (combined.size < 4) {
+                tail = combined.copyOf()
+                return Result.Pcm(EMPTY)
+            }
+            headerChecked = true
+            val isOgg = combined[0] == OGG_MAGIC[0] &&
+                combined[1] == OGG_MAGIC[1] &&
+                combined[2] == OGG_MAGIC[2] &&
+                combined[3] == OGG_MAGIC[3]
+            if (isOgg) {
+                invalidFormat = true
+                tail = EMPTY
+                return Result.InvalidFormat
+            }
+        }
+
+        val completeBytes = (combined.size / 4) * 4
+        if (completeBytes < combined.size) {
+            tail = combined.copyOfRange(completeBytes, combined.size)
+        }
+        if (completeBytes == 0) return Result.Pcm(EMPTY)
+
+        return Result.Pcm(convertAlignedFloat32LeToInt16Le(combined, completeBytes))
+    }
+
+    /** Finalizes the turn and clears any leftover bytes. Returns `true` if 1..3 incomplete trailing bytes remained. */
+    fun finish(): Boolean {
+        val incomplete = tail.isNotEmpty()
+        tail = EMPTY
+        return incomplete
+    }
+}
 
 /**
  * Volcengine / BytePlus Seed-LiveInterpret 2.0 (`volc-ast`) binary WebSocket transport.
@@ -31,8 +149,6 @@ class SeedLiveInterpretClient(
 ) : LiveTransport {
 
     companion object {
-        private val OGG_MAGIC = byteArrayOf(0x4F, 0x67, 0x67, 0x53) // "OggS"
-
         fun buildStartSessionRequest(
             sessionID: String,
             connectionID: String,
@@ -43,9 +159,11 @@ class SeedLiveInterpretClient(
             val sourceLanguage = profile.resolvedSourceLanguage(configuration.language)
             // Official Volcengine AST 2.0 demo uses format="wav" for 16 kHz mono PCM16 uplink chunks.
             val sourceAudio = VolcAstAudio(format = "wav", rate = LiveTranslateConfig.INPUT_SAMPLE_RATE, bits = 16, channel = 1)
-            // Request 24 kHz mono PCM16 output in s2s mode to directly feed the existing playback pipeline.
+            // Per Volcengine / BytePlus AST 2.0 spec, target_audio format="pcm" at rate=24000 always
+            // outputs mono 32-bit IEEE 754 little-endian float PCM ([-1.0, 1.0]); omit bits to match
+            // official AST 2.0 requests and convert Float32 LE -> Int16 LE before playback.
             val targetAudio = if (configuration.audioOutput) {
-                VolcAstAudio(format = "pcm", rate = LiveTranslateConfig.OUTPUT_SAMPLE_RATE, bits = 16, channel = 1)
+                VolcAstAudio(format = "pcm", rate = LiveTranslateConfig.OUTPUT_SAMPLE_RATE, channel = 1)
             } else {
                 null
             }
@@ -115,6 +233,8 @@ class SeedLiveInterpretClient(
     private var activeSourceTurn: Int? = null
     private var activeTranslationTurn: Int? = null
     private var activeTtsTurn: Int? = null
+    private val activeTtsDecoder = VolcAstFloat32PcmDecoder()
+    private var activeTtsInvalidReported = false
     private var sourceBuffer = ""
     private var translationBuffer = ""
     private val linkedTurns = HashSet<Int>()
@@ -248,10 +368,21 @@ class SeedLiveInterpretClient(
             activeTranslationTurn = null
             translationBuffer = ""
         }
-        activeTtsTurn?.let { turn ->
-            out += LiveSessionEvent.Audio(outputItemId(turn), null, final = true, eventID = nextEventId())
-            activeTtsTurn = null
-        }
+        finishActiveTtsTurn(out)
+    }
+
+    private fun finishActiveTtsTurn(out: MutableList<LiveSessionEvent>) {
+        val turn = activeTtsTurn ?: return
+        val incomplete = activeTtsDecoder.finish()
+        out += LiveSessionEvent.Audio(
+            item = outputItemId(turn),
+            samples = null,
+            final = true,
+            eventID = nextEventId(),
+            incomplete = incomplete,
+        )
+        activeTtsTurn = null
+        activeTtsInvalidReported = false
     }
 
     private fun handleBinary(bytes: ByteArray) {
@@ -389,11 +520,11 @@ class SeedLiveInterpretClient(
             }
             VolcAstEventType.TTS_SENTENCE_START -> {
                 if (config.audioOutput) {
-                    activeTtsTurn?.let { prev ->
-                        emitted += LiveSessionEvent.Audio(outputItemId(prev), null, final = true, eventID = nextEventId())
-                    }
+                    finishActiveTtsTurn(emitted)
                     val turn = ++nextTtsTurn
                     activeTtsTurn = turn
+                    activeTtsDecoder.reset()
+                    activeTtsInvalidReported = false
                     ensureLinked(turn, emitted)
                 }
             }
@@ -401,25 +532,30 @@ class SeedLiveInterpretClient(
                 if (config.audioOutput && response.data.isNotEmpty()) {
                     val turn = activeTtsTurn ?: (++nextTtsTurn).also {
                         activeTtsTurn = it
+                        activeTtsDecoder.reset()
+                        activeTtsInvalidReported = false
                         ensureLinked(it, emitted)
                     }
-                    val isOgg = response.data.size >= 4 &&
-                        response.data[0] == OGG_MAGIC[0] &&
-                        response.data[1] == OGG_MAGIC[1] &&
-                        response.data[2] == OGG_MAGIC[2] &&
-                        response.data[3] == OGG_MAGIC[3]
-                    // Null samples on a non-final Audio event cleanly signals invalid format to LiveTranslateAudioDecoder
-                    // so playback stops with a user-visible notice while subtitles continue uninterrupted.
-                    val pcm = if (isOgg) null else response.data
-                    emitted += LiveSessionEvent.Audio(outputItemId(turn), pcm, final = false, eventID = nextEventId())
+                    when (val decoded = activeTtsDecoder.consume(response.data)) {
+                        VolcAstFloat32PcmDecoder.Result.InvalidFormat -> {
+                            // Null samples on a non-final Audio event cleanly signals invalid format to LiveTranslateAudioDecoder
+                            // so playback stops with a user-visible notice while subtitles continue uninterrupted.
+                            if (!activeTtsInvalidReported) {
+                                activeTtsInvalidReported = true
+                                emitted += LiveSessionEvent.Audio(outputItemId(turn), null, final = false, eventID = nextEventId())
+                            }
+                        }
+                        is VolcAstFloat32PcmDecoder.Result.Pcm -> {
+                            if (decoded.bytes.isNotEmpty()) {
+                                emitted += LiveSessionEvent.Audio(outputItemId(turn), decoded.bytes, final = false, eventID = nextEventId())
+                            }
+                        }
+                    }
                 }
             }
             VolcAstEventType.TTS_SENTENCE_END, VolcAstEventType.TTS_ENDED -> {
                 if (config.audioOutput) {
-                    activeTtsTurn?.let { turn ->
-                        emitted += LiveSessionEvent.Audio(outputItemId(turn), null, final = true, eventID = nextEventId())
-                        activeTtsTurn = null
-                    }
+                    finishActiveTtsTurn(emitted)
                 }
             }
         }
@@ -495,6 +631,9 @@ class SeedLiveInterpretClient(
         closed = true
         ready = false
         acceptingAudio = false
+        activeTtsTurn = null
+        activeTtsDecoder.reset()
+        activeTtsInvalidReported = false
         deadline?.cancel(false)
         deadline = null
         socket?.cancel()

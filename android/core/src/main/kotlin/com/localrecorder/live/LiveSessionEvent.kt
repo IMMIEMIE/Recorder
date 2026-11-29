@@ -12,7 +12,11 @@ sealed interface LiveSessionEvent {
      */
     data class Text(val item: String, val value: String, val source: Boolean, val final: Boolean,
                     override val eventID: String?, val replace: Boolean = false) : LiveSessionEvent
-    /** Null samples on a non-final packet indicate a malformed audio payload. Subtitles can continue. */
+    /**
+     * Null samples on a non-final packet indicate a malformed audio payload; [incomplete] on a final
+     * packet indicates truncated framing at turn end (e.g. leftover bytes in a Float32 PCM stream).
+     * Subtitles can continue in both cases.
+     */
     data class Audio(val item: String?, val samples: ByteArray?, val final: Boolean,
-                     override val eventID: String?) : LiveSessionEvent
+                     override val eventID: String?, val incomplete: Boolean = false) : LiveSessionEvent
 }
