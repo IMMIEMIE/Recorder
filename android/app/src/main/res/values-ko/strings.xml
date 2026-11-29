@@ -323,10 +323,7 @@
     <string name="source_language_label">원본 언어 · %1$s ▾</string>
     <string name="source_language_auto">자동</string>
     <string name="source_language_zhen">중영 이중 언어 (zhen)</string>
-    <string name="app_key_optional">App Key(선택 사항)</string>
-    <string name="app_key_hint">비워 두면 단일 X-Api-Key 인증을 사용합니다. 기존 이중 자격 증명(X-Api-App-Key + X-Api-Access-Key)을 사용할 때만 App Key를 입력하세요.</string>
     <string name="err_invalid_source_language">지원되는 원본 언어를 선택하세요.</string>
-    <string name="err_invalid_app_key_format">App Key 형식이 잘못되었습니다. 다시 입력해 주세요.</string>
     <string name="service_subtitle_qwen">중국 직결 · 실시간 통역</string>
     <string name="service_subtitle_gemini">글로벌 · 네이티브 오디오</string>
     <string name="service_subtitle_volc">ByteDance · 음색 복제</string>
@@ -353,7 +350,7 @@
     <string name="service_summary_soniox">Soniox 실시간 전사·번역. 확정까지 약 0.3초, 60개 이상 언어와 문장 중 언어 전환을 지원합니다. 자막만 제공하며 클라우드 번역 음성은 없습니다.</string>
     <string name="service_prompt_fields_qwen">· 전용 API Key: Qwen AI 플랫폼(qianwenai.com)의 API Key. Alibaba Cloud Model Studio 워크스페이스 주소를 쓰는 경우 해당 워크스페이스 리전의 API Key\n· 서비스 주소(고급 설정): 기본값은 위와 같음. wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime 같은 리전 전용 주소도 가능\n· 모델 ID(고급 설정): 기본값은 위와 같음\n· 문장 분할 방식, 임계값, 무음 시간(고급 설정): 보통 기본값 유지</string>
     <string name="service_prompt_fields_gemini">· 전용 API Key: Google AI Studio에서 만든 API Key(AIza로 시작). Vertex AI를 쓰는 경우 OAuth 액세스 토큰\n· 서비스 주소(고급 설정): AI Studio는 기본값 유지. Vertex AI는 해당 리전의 aiplatform.googleapis.com 주소로 변경\n· 모델 ID(고급 설정): 기본값은 Live Translate 동시통역 전용 모델. Vertex AI는 projects/…/models/… 전체 경로</string>
-    <string name="service_prompt_fields_volc">· 전용 API Key: Volcengine Doubao 음성 콘솔에서 \'동시통역 2.0\'을 활성화한 뒤 만든 API Key(새 콘솔, 단일 키)\n· 리소스 ID(고급 설정): 기본값 volc.service_type.10053, 서비스 활성화 필요\n· App Key(선택, 고급 설정): 구 콘솔의 이중 자격 증명에만 필요. 이때 API Key 칸에는 Access Key 입력\n· 원본 언어: 자동, 중영 이중 언어 또는 특정 언어</string>
+    <string name="service_prompt_fields_volc">· 전용 API Key: Volcengine Doubao 음성 콘솔에서 \'동시통역 2.0\'을 활성화한 뒤 만든 API Key(새 콘솔, 단일 키)\n· 리소스 ID(고급 설정): 기본값 volc.service_type.10053, 서비스 활성화 필요\n· 원본 언어: 자동, 중영 이중 언어 또는 특정 언어</string>
     <string name="service_prompt_fields_soniox">· 전용 API Key: Soniox 콘솔(console.soniox.com)에서 만든 API Key, 실시간 전사 권한 필요\n· 서비스 주소(고급 설정): 보통 기본값 유지\n· 모델 ID(고급 설정): 실시간 모델, 기본값은 위와 같음. 새 버전이 나오면 여기서 변경\n· 번역 음성 재생: Soniox는 텍스트 자막만 반환하므로 Shengjian에서 클라우드 번역 음성을 켤 수 없음</string>
     <string name="service_ai_prompt_template">macOS / Android용 실시간 전사·번역 앱 \'Shengjian\'에서 클라우드 실시간 번역 서비스 \'%1$s\'를 설정하고 있습니다. 가입과 설정 입력을 단계별로 안내해 주세요.\n\n[프로토콜과 기본값]\n%2$s\n공식 문서: %3$s\n\n[Shengjian에서 입력할 항목]\n%4$s\n\n[요청 사항]\n1. 이 서비스의 최신 콘솔 화면에서 가입 입구가 어디인지 (중국 사이트와 국제 사이트가 나뉘어 있다면 각각 설명).\n2. 구매 또는 무료 크레딧을 받는 방법과 대략적인 과금 방식 (공식 사이트가 기준임을 함께 알려 주세요).\n3. API Key 또는 필요한 자격 증명을 만드는 방법과 켜야 할 권한.\n4. 위의 각 항목에 무엇을 입력하고 콘솔의 어디에서 찾는지.\n5. 자주 발생하는 오류 해결 방법: 401/403(키 또는 권한), 429(속도 또는 동시 연결 제한), 지역 제한, 서비스나 리소스 미활성화, 모델 ID 사용 불가.\n\n[주의]\n실제 API Key는 보내지 않을 테니 요청하지 마세요. 예시에는 자리표시자를 사용해 주세요. 화면이 최신인지 확실하지 않으면 그렇다고 말하고 공식 문서의 해당 위치를 알려 주세요.</string>
     <string name="service_guide_link">연동 가이드 보기</string>

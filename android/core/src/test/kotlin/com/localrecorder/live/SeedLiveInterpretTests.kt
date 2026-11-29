@@ -2,6 +2,7 @@ package com.localrecorder.live
 
 import com.localrecorder.sessions.SessionRecord
 import com.localrecorder.sessions.SessionRecorder
+import org.json.JSONObject
 import org.junit.AfterClass
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -19,6 +20,12 @@ import java.util.concurrent.TimeUnit
 /** End-to-end and unit tests for Seed-LiveInterpret 2.0 (volc-ast) against tests/mock_volc_ast_server.py. */
 class SeedLiveInterpretTests {
     companion object {
+        /** A saved Seed profile from before issue #67, still carrying the removed dual-credential appKey. */
+        private const val LEGACY_APP_KEY_PROFILE =
+            """{"id":"volc-ast-default","name":"Seed-LiveInterpret 2.0",""" +
+                """"endpoint":"wss://openspeech.bytedance.com/api/v4/ast/v2/translate",""" +
+                """"modelID":"volc.service_type.10053","protocolID":"volc-ast","version":"2.0","appKey":"legacy-123"}"""
+
         private lateinit var volcServer: Process
         private lateinit var volcBase: String
         private lateinit var qwenServer: Process
@@ -99,16 +106,12 @@ class SeedLiveInterpretTests {
         fun connect(
             route: String,
             key: String = "mock-volc-key",
-            appKey: String = "",
             audio: Boolean = false,
             sourceLanguage: String = "",
             targetLanguage: String = "zh",
+            base: LiveServiceProfile = LiveServiceProfile.seedLiveInterpret(),
         ) {
-            val profile = LiveServiceProfile.seedLiveInterpret(
-                endpoint = volcBase + route,
-                sourceLanguage = sourceLanguage,
-                appKey = appKey,
-            )
+            val profile = base.copy(endpoint = volcBase + route, sourceLanguage = sourceLanguage)
             client.connect(
                 LiveTranslateConfig(catalog = LiveServiceCatalog(profile), language = targetLanguage, audioOutput = audio),
                 key,
@@ -178,32 +181,35 @@ class SeedLiveInterpretTests {
         assertEquals("en", volc.resolvedSourceLanguage("zh"))
         assertEquals("zh", volc.resolvedSourceLanguage("en"))
 
-        val customized = volc.copy(sourceLanguage = "zhen", appKey = "app-999")
+        val customized = volc.copy(sourceLanguage = "zhen")
         val config = LiveTranslateConfig(catalog = LiveServiceCatalog(customized), language = "zh")
         assertEquals(LiveServiceProfile.VOLC_AST_DEFAULT_ENDPOINT, config.url())
         val restored = LiveTranslateConfig.fromJson(config.toJson())
         assertEquals(config, restored)
         assertFalse("secret keys never appear in config JSON", config.toJson().contains("mock-volc"))
 
-        // Legacy JSON without sourceLanguage / appKey still parses cleanly.
+        // Legacy JSON without sourceLanguage still parses cleanly.
         val legacy = LiveTranslateConfig.fromJson("""{"enabled":true,"endpoint":"wss://example.com/realtime","language":"en"}""")
         assertFalse(legacy.profile.isVolcAst)
         assertEquals("", legacy.profile.sourceLanguage)
-        assertEquals("", legacy.profile.appKey)
+
+        // Old profile JSON with the removed volc-ast appKey loads without error; the value is dropped.
+        val legacyAppKey = LiveServiceProfile.parse(JSONObject(LEGACY_APP_KEY_PROFILE))
+        legacyAppKey.validate()
+        assertEquals(LiveServiceProfile.seedLiveInterpret(), legacyAppKey)
+        assertFalse(legacyAppKey.isCustomizedFromDefault())
+        assertFalse(legacyAppKey.json().has("appKey"))
+        assertFalse(legacyAppKey.json().toString().contains("legacy-123"))
 
         // Invalid fields rejected.
         assertEquals(
             LiveMessage.InvalidSourceLanguage,
             (runCatching { volc.copy(sourceLanguage = "xx").validate() }.exceptionOrNull() as LiveTranslateException).liveMessage,
         )
-        assertEquals(
-            LiveMessage.InvalidAppKeyFormat,
-            (runCatching { volc.copy(appKey = "bad key\n").validate() }.exceptionOrNull() as LiveTranslateException).liveMessage,
-        )
     }
 
     @Test
-    fun silentConnectionTestSingleAndDualAuth() {
+    fun silentConnectionTestSendsOnlyXApiKey() {
         val single = Probe()
         single.connect("/ok")
         single.waitFor { single.ready || single.ended }
@@ -214,14 +220,16 @@ class SeedLiveInterpretTests {
         assertEquals("audio_bytes=0", single.lastFinishedMessage)
         assertTrue(single.events.rows.isEmpty())
 
-        val dual = Probe()
-        dual.connect("/dual-auth", key = "mock-volc-access", appKey = "app-12345")
-        dual.waitFor { dual.ready || dual.ended }
-        assertTrue(dual.ready)
-        dual.client.finish()
-        dual.waitFor { dual.ended }
-        assertNull(dual.error)
-        assertEquals("audio_bytes=0", dual.lastFinishedMessage)
+        // The mock rejects X-Api-App-Key / X-Api-Access-Key, so a profile loaded from old JSON
+        // with a legacy appKey must still authenticate with X-Api-Key alone.
+        val legacy = Probe()
+        legacy.connect("/ok", base = LiveServiceProfile.parse(JSONObject(LEGACY_APP_KEY_PROFILE)))
+        legacy.waitFor { legacy.ready || legacy.ended }
+        assertTrue(legacy.ready)
+        legacy.client.finish()
+        legacy.waitFor { legacy.ended }
+        assertNull(legacy.error)
+        assertEquals("audio_bytes=0", legacy.lastFinishedMessage)
     }
 
     @Test

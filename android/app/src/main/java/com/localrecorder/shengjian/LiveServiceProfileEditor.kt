@@ -383,12 +383,7 @@ internal fun LiveServiceAdvancedSettings(
                 canEdit,
             ) { onEdit(profile.copy(modelID = it)) }
 
-            if (isVolcAst) {
-                ProfileField(stringResource(R.string.app_key_optional), profile.appKey, canEdit) {
-                    onEdit(profile.copy(appKey = it))
-                }
-                Text(stringResource(R.string.app_key_hint), style = Design.caption, color = colors.onSurfaceVariant)
-            } else if (!profile.isGeminiLive && !profile.isSoniox) {
+            if (!isVolcAst && !profile.isGeminiLive && !profile.isSoniox) {
                 val vad = profile.turnDetection == "server_vad"
                 OutlinedButton(
                     onClick = { onEdit(profile.copy(turnDetection = if (vad) "speaker_detection" else "server_vad")) },

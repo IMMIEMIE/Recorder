@@ -668,9 +668,13 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         let migratedVolc = migratedConfig.catalog.profile(id: LiveServiceProfile.volcAstDefaultID)!
         try check(migratedVolc.endpoint == "wss://openspeech.byteplusapi.com/api/v4/ast/v2/translate"
                   && migratedVolc.modelID == "volc.service_type.99999"
-                  && migratedVolc.sourceLanguage == "zhen"
-                  && migratedVolc.appKey == "legacy-app-123",
+                  && migratedVolc.sourceLanguage == "zhen",
                   "valid customized volc-ast preserved over dirty broken entry")
+        // The legacy volc-ast appKey (dual-credential auth, issue #67) is dropped and never written again,
+        // so the saved configuration and the copied probe configuration carry no credential field.
+        let reencodedConfig = String(decoding: try JSONEncoder().encode(migratedConfig), as: UTF8.self)
+        try check(!reencodedConfig.contains("appKey") && !reencodedConfig.contains("legacy-app-123"),
+                  "legacy appKey dropped from re-encoded configuration")
 
         // 3. Legacy Gemini default model auto-upgrades while custom Gemini models stay untouched.
         let futureGeminiDefault = "models/gemini-3.8-live-native-audio"
@@ -1342,8 +1346,15 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         let minimalProfile = Data(#"{"id":"v-min","name":"Seed","endpoint":"wss://openspeech.bytedance.com/api/v4/ast/v2/translate","modelID":"volc.service_type.10053","protocolID":"volc-ast","version":"2.0"}"#.utf8)
         let decodedMinimal = try JSONDecoder().decode(LiveServiceProfile.self, from: minimalProfile)
         try check(decodedMinimal.isVolcAst && decodedMinimal.inputFormat == "pcm" && decodedMinimal.turnDetection == "server_vad", "minimal profile JSON decodes with defaults")
-        var badAppKey = switched; badAppKey.appKey = "bad key\n"
-        try check((try? badAppKey.validate()) == nil, "invalid App Key rejected")
+        // Old profile JSON with the removed volc-ast appKey loads without error; the value is dropped.
+        let legacyAppKeyProfile = Data(#"{"id":"volc-ast-default","name":"Seed-LiveInterpret 2.0","endpoint":"wss://openspeech.bytedance.com/api/v4/ast/v2/translate","modelID":"volc.service_type.10053","protocolID":"volc-ast","version":"2.0","appKey":"legacy-123"}"#.utf8)
+        let decodedLegacyAppKey = try JSONDecoder().decode(LiveServiceProfile.self, from: legacyAppKeyProfile)
+        try decodedLegacyAppKey.validate()
+        try check(decodedLegacyAppKey == .seedLiveInterpret() && !decodedLegacyAppKey.isCustomizedFromDefault(),
+                  "legacy appKey profile decodes as the default Seed profile")
+        let reencodedLegacy = String(decoding: try JSONEncoder().encode(decodedLegacyAppKey), as: UTF8.self)
+        try check(!reencodedLegacy.contains("appKey") && !reencodedLegacy.contains("legacy-123"),
+                  "legacy appKey is not written again")
         var badSource = switched; badSource.sourceLanguage = "xx"
         try check((try? badSource.validate()) == nil, "unsupported source language rejected")
 
@@ -1359,10 +1370,16 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             throw LiveTestError(message: "Timed out waiting for volc-ast fixture")
         }
 
-        // 3. Silent connection test (single X-Api-Key and legacy dual X-Api-App-Key + X-Api-Access-Key).
-        for (path, appKey, secret) in [("/ok", "", "mock-volc-key"), ("/dual-auth", "app-12345", "mock-volc-access")] {
+        // 3. Silent connection test. The mock accepts only X-Api-Key and rejects the legacy
+        // X-Api-App-Key / X-Api-Access-Key headers, including for a profile decoded from JSON with a legacy appKey.
+        var legacyEndpointProfile = decodedLegacyAppKey; legacyEndpointProfile.endpoint = volcBase + "/ok"
+        for (path, profile) in [
+            ("/ok", LiveServiceProfile.seedLiveInterpret(id: "v-test", endpoint: volcBase + "/ok")),
+            ("/ok (legacy appKey JSON)", legacyEndpointProfile),
+        ] {
+            let secret = "mock-volc-key"
             var cfg = LiveTranslateConfiguration(enabled: true, language: "zh")
-            cfg.catalog.use(.seedLiveInterpret(id: "v-test", endpoint: volcBase + path, appKey: appKey))
+            cfg.catalog.use(profile)
             let session = SeedLiveInterpretSession(client: SeedLiveInterpretClient(allowLocalhost: true))
             var ready = false, ended = false
             var endError: String?
@@ -1528,7 +1545,7 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         app.liveKeyInput = "draft-secret"
         app.liveProfile = app.liveProfile.switchingProtocol(to: LiveServiceProfile.volcAstProtocolID)
         try check(app.liveKeyInput.isEmpty, "switching protocol clears draft liveKeyInput")
-        print("PASS: Seed-LiveInterpret 2.0 Protobuf codec, auth modes, S2T/S2S, OggS guard, errors, and AppModel Qwen<->Seed switching")
+        print("PASS: Seed-LiveInterpret 2.0 Protobuf codec, X-Api-Key-only auth, legacy appKey JSON, S2T/S2S, OggS guard, errors, and AppModel Qwen<->Seed switching")
     }
 
     @MainActor static func runSonioxTests(qwenBase: String, audioURL: URL) async throws {

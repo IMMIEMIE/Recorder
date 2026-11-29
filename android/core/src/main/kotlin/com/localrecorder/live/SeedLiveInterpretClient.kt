@@ -127,21 +127,15 @@ class SeedLiveInterpretClient(
         if (key.any { it.code !in 33..126 }) throw LiveTranslateException(LiveMessage.InvalidApiKeyFormat)
         val url = configuration.url(allowLocalhost)
         val profile = configuration.profile
-        val appKey = profile.appKey.trim()
         val connID = UUID.randomUUID().toString()
         val sid = UUID.randomUUID().toString()
 
-        val requestBuilder = Request.Builder()
+        val request = Request.Builder()
             .url(url)
             .header("X-Api-Resource-Id", profile.modelID)
             .header("X-Api-Connect-Id", connID)
-        if (appKey.isEmpty()) {
-            requestBuilder.header("X-Api-Key", key)
-        } else {
-            requestBuilder.header("X-Api-App-Key", appKey)
-            requestBuilder.header("X-Api-Access-Key", key)
-        }
-        val request = requestBuilder.build()
+            .header("X-Api-Key", key)
+            .build()
         val encodedStart = buildStartSessionRequest(sid, connID, configuration).encode()
 
         runSync {

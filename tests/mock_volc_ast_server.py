@@ -256,22 +256,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400)
             return
 
-        if route.path == "/dual-auth":
-            if (
-                self.headers.get("X-Api-Key") is not None
-                or self.headers.get("X-Api-App-Key") != "app-12345"
-                or self.headers.get("X-Api-Access-Key") != "mock-volc-access"
-            ):
-                self.send_error(401)
-                return
-        else:
-            if (
-                self.headers.get("X-Api-Key") != "mock-volc-key"
-                or self.headers.get("X-Api-App-Key") is not None
-                or self.headers.get("X-Api-Access-Key") is not None
-            ):
-                self.send_error(401)
-                return
+        # Only the single X-Api-Key credential is accepted; the legacy dual-credential
+        # headers (X-Api-App-Key + X-Api-Access-Key, removed in issue #67) must never be sent.
+        if (
+            self.headers.get("X-Api-Key") != "mock-volc-key"
+            or self.headers.get("X-Api-App-Key") is not None
+            or self.headers.get("X-Api-Access-Key") is not None
+        ):
+            self.send_error(401)
+            return
 
         key = self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
         self.send_response(101)

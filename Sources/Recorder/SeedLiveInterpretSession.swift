@@ -58,19 +58,13 @@ final class SeedLiveInterpretClient: NSObject, URLSessionWebSocketDelegate, @unc
         guard key.utf8.allSatisfy({ (33...126).contains($0) }) else { throw AIError.message("API Key 格式无效，请重新填写") }
         let url = try configuration.url(allowLocalhost: allowLocalhost || self.allowLocalhost)
         let profile = configuration.profile
-        let appKey = profile.appKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let connID = UUID().uuidString
         let sid = UUID().uuidString
 
         var request = URLRequest(url: url)
         request.setValue(profile.modelID, forHTTPHeaderField: "X-Api-Resource-Id")
         request.setValue(connID, forHTTPHeaderField: "X-Api-Connect-Id")
-        if appKey.isEmpty {
-            request.setValue(key, forHTTPHeaderField: "X-Api-Key")
-        } else {
-            request.setValue(appKey, forHTTPHeaderField: "X-Api-App-Key")
-            request.setValue(key, forHTTPHeaderField: "X-Api-Access-Key")
-        }
+        request.setValue(key, forHTTPHeaderField: "X-Api-Key")
 
         let startRequest = Self.buildStartSessionRequest(
             sessionID: sid,
@@ -279,7 +273,7 @@ final class SeedLiveInterpretClient: NSObject, URLSessionWebSocketDelegate, @unc
         if let message = endKind.message { return message }
         switch status {
         case 401, 403:
-            return "LiveTranslate API Key 无效、资源未开通或无权访问，请核对密钥、App Key 及资源 ID"
+            return "LiveTranslate API Key 无效、资源未开通或无权访问，请核对密钥及资源 ID"
         case 429:
             return "LiveTranslate 请求受限或额度不足，请稍后重试"
         default:
@@ -297,7 +291,7 @@ final class SeedLiveInterpretClient: NSObject, URLSessionWebSocketDelegate, @unc
         if code == 11_200 || code == 401 || code == 403 || code == 45000010 || code == 45000030
             || lower.contains("auth") || lower.contains("key") || lower.contains("permission")
             || lower.contains("unauthorized") || lower.contains("forbidden") || lower.contains("resource") {
-            return "LiveTranslate API Key 无效、资源未开通或无权访问，请核对密钥、App Key 及资源 ID"
+            return "LiveTranslate API Key 无效、资源未开通或无权访问，请核对密钥及资源 ID"
         }
         if code == 11_301 || code == 11_302 || code == 11_303 || code == 429
             || lower.contains("limit") || lower.contains("quota") || lower.contains("balance") || lower.contains("arrears") {
