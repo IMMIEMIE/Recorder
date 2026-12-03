@@ -377,7 +377,7 @@ data class LiveServiceCatalog(val profiles: List<LiveServiceProfile>, val select
          * a slot missing from an older catalog (Soniox) gets its defaults.
          * - Prioritizes the previously selected profile for its protocol slot.
          * - For other protocols, prefers the first valid customized profile, then first valid profile, then default.
-         * - Upgrades Gemini's legacy default model ID only when it matches the exact old default constant.
+         * - Upgrades Gemini's legacy default model IDs on the default endpoint only when they match an exact old default constant.
          */
         fun migrate(
             rawProfiles: List<LiveServiceProfile>,
@@ -402,7 +402,8 @@ data class LiveServiceCatalog(val profiles: List<LiveServiceProfile>, val select
                 } else {
                     val upgradedModel = if (
                         baseSlot.protocolID == LiveServiceProfile.GEMINI_PROTOCOL_ID &&
-                        chosen.modelID in LiveServiceProfile.LEGACY_GEMINI_DEFAULT_MODELS
+                        chosen.endpoint.trim() == LiveServiceProfile.GEMINI_DEFAULT_ENDPOINT &&
+                        chosen.modelID.trim() in LiveServiceProfile.LEGACY_GEMINI_DEFAULT_MODELS
                     ) {
                         currentGeminiDefaultModel
                     } else {

@@ -15,23 +15,29 @@ enum GeminiLiveProtocol {
         return "models/" + trimmed
     }
 
+    /// Extracts the lowercased model basename after the last `/`, ignoring Vertex AI project/location prefixes.
+    private static func modelBaseName(_ modelID: String) -> String {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = trimmed.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? trimmed
+        return base.lowercased()
+    }
+
+    private static let audioOnlyLivePattern = #"(?:^|-)gemini-(?:(?:4(?:\.\d+)?|3\.\d+)(?:-[a-z0-9]+)*-live|live-(?:4(?:\.\d+)?|3\.\d+))(?:$|-)"#
+
     /// Dedicated Gemini Live Translate models (e.g. `gemini-4-live-translate`, `gemini-3.5-live-translate-preview`) use
     /// `setup.generationConfig.translationConfig` rather than conversational `systemInstruction` prompts.
     static func isDedicatedTranslateModel(modelID: String) -> Bool {
-        modelID.lowercased().contains("live-translate")
+        modelBaseName(modelID).contains("live-translate")
     }
 
     /// Dedicated Live Translate, native-audio, and audio-only Gemini Live models reject
     /// `responseModalities: ["TEXT"]` with close code 1007.
     /// Request `["AUDIO"]` with `outputAudioTranscription` and discard audio bytes when playback is off.
     static func requiresAudioModality(modelID: String) -> Bool {
-        let lower = modelID.lowercased()
-        return isDedicatedTranslateModel(modelID: lower)
-            || lower.contains("native-audio")
-            || lower.contains("4-live")
-            || lower.contains("4.0-live")
-            || lower.contains("3.8-live")
-            || lower.contains("3.1-flash-live")
+        let base = modelBaseName(modelID)
+        return base.contains("live-translate")
+            || base.contains("native-audio")
+            || base.range(of: audioOnlyLivePattern, options: .regularExpression) != nil
     }
 
     /// Maps app target language codes to BCP-47 codes from the official Gemini Live Translate table.

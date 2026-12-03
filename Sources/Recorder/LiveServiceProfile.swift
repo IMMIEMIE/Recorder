@@ -439,7 +439,7 @@ struct LiveServiceCatalog: Codable, Equatable {
     /// a slot missing from an older catalog (Soniox) gets its defaults.
     /// - Prioritizes the previously selected profile for its protocol slot.
     /// - For other protocols, prefers the first valid customized profile, then first valid profile, then default.
-    /// - Upgrades Gemini's legacy default model ID only when it matches the exact old default constant.
+    /// - Upgrades Gemini's legacy default model IDs on the default endpoint only when they match an exact old default constant.
     static func migrate(
         profiles rawProfiles: [LiveServiceProfile],
         selectedID rawSelectedID: String,
@@ -464,7 +464,8 @@ struct LiveServiceCatalog: Codable, Equatable {
             winner.id = baseSlot.id
             winner.name = baseSlot.name
             if baseSlot.protocolID == LiveServiceProfile.geminiProtocolID,
-               LiveServiceProfile.legacyGeminiDefaultModelIDs.contains(winner.modelID) {
+               winner.endpoint.trimmingCharacters(in: .whitespacesAndNewlines) == LiveServiceProfile.geminiDefaultEndpoint,
+               LiveServiceProfile.legacyGeminiDefaultModelIDs.contains(winner.modelID.trimmingCharacters(in: .whitespacesAndNewlines)) {
                 winner.modelID = currentGeminiDefaultModel
             }
             return winner

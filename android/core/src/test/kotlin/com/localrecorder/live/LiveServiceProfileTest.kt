@@ -134,6 +134,7 @@ class LiveServiceProfileTest {
         for (legacyModel in listOf(
             LiveServiceProfile.LEGACY_GEMINI_DEFAULT_MODEL,
             LiveServiceProfile.LEGACY_GEMINI_35_DEFAULT_MODEL,
+            "  ${LiveServiceProfile.LEGACY_GEMINI_35_DEFAULT_MODEL} ",
         )) {
             val legacyProfile = LiveServiceProfile(
                 id = "g-old",
@@ -151,6 +152,48 @@ class LiveServiceProfileTest {
             assertEquals(LiveServiceProfile.GEMINI_DEFAULT_ID, upgraded.selectedID)
             assertEquals("legacy model $legacyModel must upgrade", futureDefaultModel, upgraded.selected.modelID)
         }
+
+        // Custom proxy endpoint with a legacy default model ID keeps its pinned model verbatim.
+        val proxyJson = JSONObject()
+            .put("selectedID", "g-proxy")
+            .put(
+                "profiles",
+                JSONArray().put(
+                    LiveServiceProfile(
+                        id = "g-proxy",
+                        name = "Proxy Gemini",
+                        endpoint = "wss://gemini-proxy.example.com/ws/BidiGenerateContent",
+                        modelID = LiveServiceProfile.LEGACY_GEMINI_35_DEFAULT_MODEL,
+                        protocolID = LiveServiceProfile.GEMINI_PROTOCOL_ID,
+                        version = LiveServiceProfile.GEMINI_VERSION,
+                    ).json(),
+                ),
+            )
+        val proxyMigrated = LiveServiceCatalog.parse(proxyJson, currentGeminiDefaultModel = futureDefaultModel)
+        assertEquals(LiveServiceProfile.LEGACY_GEMINI_35_DEFAULT_MODEL, proxyMigrated.selected.modelID)
+        assertEquals("wss://gemini-proxy.example.com/ws/BidiGenerateContent", proxyMigrated.selected.endpoint)
+
+        // Multi-candidate Gemini migration: a customized Gemini entry beats a legacy 3.5 default entry when another protocol is selected.
+        val competingJson = JSONObject()
+            .put("selectedID", LiveServiceProfile.QWEN_DEFAULT_ID)
+            .put(
+                "profiles",
+                JSONArray()
+                    .put(LiveServiceProfile.qwenDefault().json())
+                    .put(LiveServiceProfile.geminiDefault(modelID = LiveServiceProfile.LEGACY_GEMINI_35_DEFAULT_MODEL).json())
+                    .put(
+                        LiveServiceProfile(
+                            id = "g-custom-win",
+                            name = "Gemini Custom",
+                            endpoint = LiveServiceProfile.GEMINI_DEFAULT_ENDPOINT,
+                            modelID = "models/gemini-4-live",
+                            protocolID = LiveServiceProfile.GEMINI_PROTOCOL_ID,
+                            version = LiveServiceProfile.GEMINI_VERSION,
+                        ).json(),
+                    ),
+            )
+        val competingMigrated = LiveServiceCatalog.parse(competingJson, currentGeminiDefaultModel = futureDefaultModel)
+        assertEquals("models/gemini-4-live", competingMigrated.profile(LiveServiceProfile.GEMINI_DEFAULT_ID)!!.modelID)
 
         val customModels = listOf(
             "models/gemini-4-live",

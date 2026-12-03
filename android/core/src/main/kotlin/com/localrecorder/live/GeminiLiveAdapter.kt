@@ -21,11 +21,18 @@ internal object GeminiLiveAdapter {
         return if (trimmed.startsWith("models/") || trimmed.startsWith("projects/")) trimmed else "models/$trimmed"
     }
 
+    /** Extracts the lowercased model basename after the last `/`, ignoring Vertex AI project/location prefixes. */
+    private fun modelBaseName(modelID: String): String =
+        modelID.trim().substringAfterLast('/').lowercase()
+
+    private val AUDIO_ONLY_LIVE_REGEX =
+        Regex("""(?:^|-)gemini-(?:(?:4(?:\.\d+)?|3\.\d+)(?:-[a-z0-9]+)*-live|live-(?:4(?:\.\d+)?|3\.\d+))(?:$|-)""")
+
     /**
      * Dedicated Gemini Live Translate models (e.g. `gemini-4-live-translate`, `gemini-3.5-live-translate-preview`) use
      * `setup.generationConfig.translationConfig` rather than conversational `systemInstruction` prompts.
      */
-    fun isDedicatedTranslateModel(modelID: String): Boolean = "live-translate" in modelID.lowercase()
+    fun isDedicatedTranslateModel(modelID: String): Boolean = "live-translate" in modelBaseName(modelID)
 
     /**
      * Dedicated Live Translate, native-audio, and audio-only Gemini Live models reject
@@ -33,13 +40,10 @@ internal object GeminiLiveAdapter {
      * Request `["AUDIO"]` with `outputAudioTranscription` and ignore audio bytes when playback is off.
      */
     fun requiresAudioModality(modelID: String): Boolean {
-        val lower = modelID.lowercase()
-        return isDedicatedTranslateModel(lower) ||
-            "native-audio" in lower ||
-            "4-live" in lower ||
-            "4.0-live" in lower ||
-            "3.8-live" in lower ||
-            "3.1-flash-live" in lower
+        val base = modelBaseName(modelID)
+        return "live-translate" in base ||
+            "native-audio" in base ||
+            AUDIO_ONLY_LIVE_REGEX.containsMatchIn(base)
     }
 
     /**

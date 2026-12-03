@@ -139,6 +139,11 @@ class GeminiLiveTests {
         assertEquals(LiveTranslateConfig.DEFAULT_ENDPOINT, backToQwen.endpoint)
         assertEquals(LiveTranslateConfig.MODEL, backToQwen.modelID)
 
+        val switchedFromLegacy35 = LiveServiceProfile.geminiDefault(modelID = LiveServiceProfile.LEGACY_GEMINI_35_DEFAULT_MODEL)
+            .switchingProtocol(LiveServiceProfile.QWEN_PROTOCOL_ID)
+        assertEquals(LiveTranslateConfig.DEFAULT_ENDPOINT, switchedFromLegacy35.endpoint)
+        assertEquals(LiveTranslateConfig.MODEL, switchedFromLegacy35.modelID)
+
         // Custom endpoints and models are preserved across protocol switches.
         val custom = qwen.copy(endpoint = "wss://proxy.example.com/live", modelID = "custom-model")
         val customSwitched = custom.switchingProtocol(LiveServiceProfile.GEMINI_PROTOCOL_ID)
@@ -219,8 +224,15 @@ class GeminiLiveTests {
         for (audioOnlyGeneral in listOf(
             "gemini-4-live",
             "models/gemini-4-live",
+            "models/gemini-4-live-preview",
+            "models/gemini-4-live-001",
             "models/gemini-4.0-live",
+            "models/gemini-4-flash-live",
+            "models/gemini-4.0-flash-live-preview",
+            "models/gemini-4-pro-live",
+            "models/gemini-live-4",
             vertex4LiveModel,
+            "projects/my-live-translate-app/locations/us-central1/publishers/google/models/gemini-4-live",
             "models/gemini-3.8-live",
             vertex38LiveModel,
             "models/gemini-3.1-flash-live-preview",
@@ -231,8 +243,17 @@ class GeminiLiveTests {
             assertFalse("general Live model not classified as dedicated translate: $audioOnlyGeneral", GeminiLiveAdapter.isDedicatedTranslateModel(audioOnlyGeneral))
             assertTrue("audio-only general Live model requires AUDIO modality: $audioOnlyGeneral", GeminiLiveAdapter.requiresAudioModality(audioOnlyGeneral))
         }
-        assertFalse(GeminiLiveAdapter.isDedicatedTranslateModel("models/gemini-2.0-flash-exp"))
-        assertFalse(GeminiLiveAdapter.requiresAudioModality("models/gemini-2.0-flash-exp"))
+        for (textCapable in listOf(
+            "models/gemini-2.0-flash-exp",
+            "models/gemini-2.4-live",
+            "models/gemini-2.0-flash-2024-live",
+            "models/gemini-40-live",
+            "projects/my-4-live-app/locations/us-central1/publishers/google/models/gemini-2.0-flash-exp",
+            "projects/my-live-translate-app/locations/us-central1/publishers/google/models/gemini-2.0-flash-exp",
+        )) {
+            assertFalse("text-capable model not dedicated translate: $textCapable", GeminiLiveAdapter.isDedicatedTranslateModel(textCapable))
+            assertFalse("text-capable model supports TEXT modality: $textCapable", GeminiLiveAdapter.requiresAudioModality(textCapable))
+        }
 
         // BCP-47 targetLanguageCode mapping for all app target languages.
         for ((appLang, expectedBCP47) in listOf(
