@@ -52,6 +52,13 @@ struct MenuContent: View {
         .disabled(model.inputBusy)
         Button("显示转写窗口") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
         Toggle("字幕模式", isOn: Binding(get: { model.subtitleMode }, set: { model.setSubtitleMode($0) }))
+        if model.subtitleMode && model.subtitleClickThroughLocked {
+            Button("解锁悬浮字幕（取消鼠标穿透）") { model.setSubtitleClickThroughLocked(false) }
+        }
+        Toggle("系统声音录制时自动打开字幕", isOn: Binding(
+            get: { model.subtitleAutoShowOnSystemAudio },
+            set: { model.setSubtitleAutoShowOnSystemAudio($0) }
+        ))
         Button("导出会话…") {
             openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true)
             model.exportRequest = SessionExportRequest(sessionID: nil)
@@ -65,6 +72,7 @@ struct MenuContent: View {
 struct MainView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var interface = InterfaceLanguageSettings.shared
+    @Environment(\.openWindow) private var openWindow
     @State private var floating = false
     @State private var showAI = false
     @StateObject private var ai = AIWorkspace()
@@ -78,6 +86,10 @@ struct MainView: View {
             workspace
         }
         .sheet(item: $model.exportRequest) { request in SessionExportSheet(model: model, request: request) }
+        .onReceive(NotificationCenter.default.publisher(for: .shengjianOpenMainWindow)) { _ in
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     private var workspace: some View {
@@ -348,6 +360,50 @@ private struct AudioSourceModeBar: View {
 
                 Spacer()
 
+                if model.isSystemAudioMode {
+                    Button {
+                        model.setSubtitleMode(!model.subtitleMode)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: model.subtitleMode ? "captions.bubble.fill" : "captions.bubble")
+                                .font(.system(size: 11, weight: .medium))
+                            Text(model.subtitleMode ? "悬浮字幕：已开启" : "悬浮字幕")
+                                .font(.system(size: 12, weight: model.subtitleMode ? .semibold : .medium))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .foregroundStyle(model.subtitleMode ? DesignTokens.onPrimaryContainer : DesignTokens.onSurfaceVariant)
+                        .background(
+                            Capsule().fill(model.subtitleMode ? DesignTokens.primaryContainer : DesignTokens.surfaceContainerHigh)
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                model.subtitleMode ? accent.opacity(0.45) : DesignTokens.outlineVariant.opacity(0.6),
+                                lineWidth: 1
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(model.subtitleMode ? "关闭悬浮字幕" : "打开原生悬浮字幕（支持拖动缩放与透明度调节）")
+                }
+
+                if model.subtitleMode && model.subtitleClickThroughLocked {
+                    Button {
+                        model.setSubtitleClickThroughLocked(false)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "lock.fill").font(.system(size: 10, weight: .semibold))
+                            Text("解锁悬浮字幕").font(.system(size: 11, weight: .medium))
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(DesignTokens.onSecondaryContainer)
+                        .background(Capsule().fill(DesignTokens.secondaryContainer))
+                    }
+                    .buttonStyle(.plain)
+                    .help("取消悬浮字幕鼠标穿透锁定")
+                }
+
                 if needsScreenPermission {
                     HStack(spacing: 6) {
                         Circle().fill(DesignTokens.slow).frame(width: 6, height: 6)
@@ -358,6 +414,19 @@ private struct AudioSourceModeBar: View {
                             .buttonStyle(.link)
                             .font(.caption2)
                     }
+                }
+            }
+
+            if model.isSystemAudioMode {
+                HStack(spacing: 8) {
+                    Toggle("开始系统声音录制时自动打开悬浮字幕", isOn: Binding(
+                        get: { model.subtitleAutoShowOnSystemAudio },
+                        set: { model.setSubtitleAutoShowOnSystemAudio($0) }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .font(.caption2)
+                    .foregroundStyle(DesignTokens.onSurfaceVariant)
+                    Spacer()
                 }
             }
 

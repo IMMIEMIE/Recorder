@@ -34,7 +34,12 @@ struct Transcript: Identifiable {
 
 final class AppModel: ObservableObject {
     @Published private(set) var subtitleMode = false
+    @Published private(set) var subtitleClickThroughLocked = false
+    @Published private(set) var subtitleAutoShowOnSystemAudio = true
     private var subtitleWindow: SubtitleWindowController?
+    var isSystemAudioMode: Bool {
+        (AudioInputSource(rawValue: audioSource) ?? .microphone).usesSystemAudio
+    }
     @Published var state = "connecting" {
         didSet {
             let active = ["recording", "finalizing"]
@@ -321,6 +326,7 @@ final class AppModel: ObservableObject {
         audioSource = restoredInput.source.rawValue
         audioFileURL = restoredInput.fileURL
         restoringAudioSource = false
+        subtitleAutoShowOnSystemAudio = SubtitlePreferences.load(from: defaults).autoShowOnSystemAudio
         let persist = defaults.object(forKey: Self.persistSessionsKey) as? Bool ?? true
         // Tests (integrateSystem: false) never touch the real sessions directory unless they pass a store.
         sessionLibrary = SessionLibrary(store: sessionStore ?? (integrateSystem ? SessionStore() : nil), persist: persist)
@@ -399,15 +405,42 @@ final class AppModel: ObservableObject {
 
     func setSubtitleMode(_ enabled: Bool) {
         subtitleMode = enabled
+        if !enabled {
+            subtitleClickThroughLocked = false
+        }
+        guard integrateSystem else { return }
         if enabled {
             if subtitleWindow == nil {
-                subtitleWindow = SubtitleWindowController(model: self) { [weak self] in self?.subtitleMode = false }
+                subtitleWindow = SubtitleWindowController(model: self, defaults: liveDefaults) { [weak self] in
+                    self?.subtitleMode = false
+                    self?.subtitleClickThroughLocked = false
+                }
             }
+            subtitleWindow?.setClickThroughLocked(subtitleClickThroughLocked)
             subtitleWindow?.show()
         } else {
             subtitleWindow?.close()
             subtitleWindow = nil
         }
+    }
+
+    func setSubtitleClickThroughLocked(_ locked: Bool) {
+        let effective = subtitleMode ? locked : false
+        subtitleClickThroughLocked = effective
+        subtitleWindow?.setClickThroughLocked(effective)
+    }
+
+    func setSubtitleAutoShowOnSystemAudio(_ enabled: Bool) {
+        subtitleAutoShowOnSystemAudio = enabled
+        var prefs = SubtitlePreferences.load(from: liveDefaults)
+        prefs.autoShowOnSystemAudio = enabled
+        prefs.save(to: liveDefaults)
+        subtitleWindow?.syncAutoShowPreference(enabled)
+    }
+
+    func autoOpenSubtitleIfNeeded(for mode: AudioInputSource) {
+        guard mode.usesSystemAudio, subtitleAutoShowOnSystemAudio, !subtitleMode else { return }
+        setSubtitleMode(true)
     }
 
     func refreshDevices() {
@@ -791,6 +824,7 @@ final class AppModel: ObservableObject {
                         try await self.additionalInput.startSystem()
                         guard self.session == currentSession, self.recording else { return }
                         self.screenCaptureAuthorized = true
+                        self.autoOpenSubtitleIfNeeded(for: .system)
                     } catch {
                         guard self.session == currentSession, self.recording else { return }
                         self.updateScreenCapturePermission()
@@ -818,6 +852,7 @@ final class AppModel: ObservableObject {
                         try await self.additionalInput.startSystem()
                         guard self.session == currentSession, self.recording else { return }
                         self.screenCaptureAuthorized = true
+                        self.autoOpenSubtitleIfNeeded(for: .systemMix)
                     } catch {
                         guard self.session == currentSession, self.recording else { return }
                         self.updateScreenCapturePermission()

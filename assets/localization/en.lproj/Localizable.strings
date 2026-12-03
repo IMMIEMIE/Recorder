@@ -651,3 +651,30 @@
 "音频采集" = "Audio capture";
 "本地引擎" = "Local engine";
 "导出错误日志" = "Export Error Log";
+
+/* Native floating subtitles (#79) */
+"毛玻璃" = "Frosted";
+"深色底板" = "Dark Card";
+"仅文字" = "Text Only";
+"正在等待译文…" = "Waiting for translation…";
+"方向键移动 · ⇧ 加速 · ⌥ 微调 · 拖拽边缘缩放" = "Arrows move · ⇧ faster · ⌥ fine · Drag edges to resize";
+"显示内容" = "Display";
+"背景风格" = "Backdrop";
+"背景不透明度" = "Background Opacity";
+"系统声音录制时自动打开" = "Auto-open on system audio recording";
+"系统声音录制时自动打开字幕" = "Auto-open subtitles for system audio";
+"屏幕共享时隐藏字幕" = "Hide subtitles during screen sharing";
+"锁定位置（鼠标穿透）" = "Lock position (click-through)";
+"锁定后可从顶部菜单栏一键解锁" = "Unlock anytime from the menu bar";
+"回到默认位置与大小" = "Reset Position & Size";
+"切换显示内容（双语 / 仅译文 / 仅原文）" = "Switch display (Bilingual / Translation / Source)";
+"字幕样式与透明度设置" = "Subtitle style and opacity settings";
+"显示主窗口" = "Show Main Window";
+"解锁悬浮字幕（取消鼠标穿透）" = "Unlock Floating Subtitles (Disable Click-Through)";
+"悬浮字幕：已开启" = "Subtitles: On";
+"悬浮字幕" = "Floating Subtitles";
+"关闭悬浮字幕" = "Hide Floating Subtitles";
+"打开原生悬浮字幕（支持拖动缩放与透明度调节）" = "Open native floating subtitles (resizable with adjustable opacity)";
+"解锁悬浮字幕" = "Unlock Subtitles";
+"取消悬浮字幕鼠标穿透锁定" = "Disable click-through lock on floating subtitles";
+"开始系统声音录制时自动打开悬浮字幕" = "Auto-open floating subtitles when starting system audio recording";

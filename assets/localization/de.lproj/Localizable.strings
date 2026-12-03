@@ -651,3 +651,30 @@
 "音频采集" = "Audioaufnahme";
 "本地引擎" = "Lokale Engine";
 "导出错误日志" = "Fehlerprotokoll exportieren";
+
+/* Native floating subtitles (#79) */
+"毛玻璃" = "Milchglas";
+"深色底板" = "Dunkle Karte";
+"仅文字" = "Nur Text";
+"正在等待译文…" = "Warte auf Übersetzung…";
+"方向键移动 · ⇧ 加速 · ⌥ 微调 · 拖拽边缘缩放" = "Pfeiltasten zum Bewegen · ⇧ schneller · ⌥ fein · Ränder zum Skalieren ziehen";
+"显示内容" = "Anzeige";
+"背景风格" = "Hintergrundstil";
+"背景不透明度" = "Hintergrund-Deckkraft";
+"系统声音录制时自动打开" = "Bei Systemaudio-Aufnahme automatisch öffnen";
+"系统声音录制时自动打开字幕" = "Untertitel bei Systemaudio automatisch öffnen";
+"屏幕共享时隐藏字幕" = "Untertitel bei Bildschirmfreigabe ausblenden";
+"锁定位置（鼠标穿透）" = "Position sperren (Klicks durchlassen)";
+"锁定后可从顶部菜单栏一键解锁" = "Jederzeit über die Menüleiste entsperrbar";
+"回到默认位置与大小" = "Position & Größe zurücksetzen";
+"切换显示内容（双语 / 仅译文 / 仅原文）" = "Anzeige wechseln (Zweisprachig / Nur Übersetzung / Nur Original)";
+"字幕样式与透明度设置" = "Untertitel-Stil und Deckkraft";
+"显示主窗口" = "Hauptfenster anzeigen";
+"解锁悬浮字幕（取消鼠标穿透）" = "Schwebende Untertitel entsperren (Klicks aktivieren)";
+"悬浮字幕：已开启" = "Untertitel: Ein";
+"悬浮字幕" = "Schwebende Untertitel";
+"关闭悬浮字幕" = "Schwebende Untertitel schließen";
+"打开原生悬浮字幕（支持拖动缩放与透明度调节）" = "Native schwebende Untertitel öffnen (Größe und Deckkraft anpassbar)";
+"解锁悬浮字幕" = "Entsperren";
+"取消悬浮字幕鼠标穿透锁定" = "Klick-Durchlass-Sperre der schwebenden Untertitel aufheben";
+"开始系统声音录制时自动打开悬浮字幕" = "Schwebende Untertitel beim Starten der Systemaudio-Aufnahme automatisch öffnen";
