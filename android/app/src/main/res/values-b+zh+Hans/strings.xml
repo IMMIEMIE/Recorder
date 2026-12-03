@@ -334,7 +334,7 @@
     <string name="service_reset_done">已恢复当前服务的默认参数</string>
     <string name="service_subtitle_soniox">极速档 · 仅字幕</string>
     <string name="tag_precision_qwen">高精度 ~2.3s</string>
-    <string name="tag_precision_gemini">高精度 2.5~3s</string>
+    <string name="tag_precision_gemini">高精度 &lt;2s</string>
     <string name="tag_precision_volc">高精度 2~3s</string>
     <string name="tag_fast_soniox">极速 ~0.3s</string>
     <string name="tag_network_multi_region">国内/海外多区</string>
@@ -345,7 +345,7 @@
     <string name="tag_speech_voice_clone">原声复刻译音</string>
     <string name="tag_subtitles_only">仅字幕</string>
     <string name="service_summary_qwen">千问实时音视频翻译（阿里云百炼），延迟约 2.3 秒，国内与海外多地域可用，支持云端译音。</string>
-    <string name="service_summary_gemini">Google Gemini Live 专用同传模型，延迟约 2.5~3 秒，覆盖 70+ 语种连续同传，支持云端译音。</string>
+    <string name="service_summary_gemini">Google Gemini 4 Live 专用同传模型，延迟 2 秒以内，覆盖 70+ 语种连续同传，支持云端译音。</string>
     <string name="service_summary_volc">火山引擎豆包同声传译 2.0，延迟约 2~3 秒，国内直连，可生成复刻说话人音色的译音。</string>
     <string name="service_summary_soniox">Soniox 实时转写翻译，定稿约 0.3 秒，支持 60+ 语种和句中混说；只返回字幕，不支持云端译音。</string>
     <string name="service_prompt_fields_qwen">· 专用 API Key：千问AI平台（qianwenai.com）的 API Key；若改用阿里云百炼工作空间地址，则填写该工作空间所在地域的 API Key\n· 服务地址（高级设置）：默认值见上；也可换成 wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime 这类地域专属地址\n· 模型 ID（高级设置）：默认值见上\n· 断句方式、阈值、静音时长（高级设置）：一般保持默认</string>

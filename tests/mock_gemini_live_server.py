@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import re
 import socket
 import struct
 import sys
@@ -12,19 +13,23 @@ from urllib.parse import urlsplit
 
 dropped = set()
 ALLOWED_BCP47_TARGETS = {'zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'ru'}
+AUDIO_ONLY_LIVE_RE = re.compile(r'(?:^|-)gemini-(?:(?:4(?:\.\d+)?|3\.\d+)(?:-[a-z0-9]+)*-live|live-(?:4(?:\.\d+)?|3\.\d+))(?:$|-)')
+
+
+def model_base_name(model):
+    return model.strip().rsplit('/', 1)[-1].lower()
 
 
 def is_dedicated_translate_model(model):
-    return 'live-translate' in model.lower()
+    return 'live-translate' in model_base_name(model)
 
 
 def requires_audio_modality(model):
-    lower = model.lower()
+    base = model_base_name(model)
     return (
-        is_dedicated_translate_model(lower)
-        or 'native-audio' in lower
-        or '3.8-live' in lower
-        or '3.1-flash-live' in lower
+        'live-translate' in base
+        or 'native-audio' in base
+        or bool(AUDIO_ONLY_LIVE_RE.search(base))
     )
 
 

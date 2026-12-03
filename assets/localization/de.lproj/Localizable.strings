@@ -609,7 +609,7 @@
 /* Soniox low-latency service, service guide cards and AI setup prompts (#62) */
 "极速档 · 仅字幕" = "Sehr schnell · Nur Untertitel";
 "高精度 ~2.3s" = "Hohe Genauigkeit ~2,3 s";
-"高精度 2.5~3s" = "Hohe Genauigkeit 2,5–3 s";
+"高精度 <2s" = "Hohe Genauigkeit <2 s";
 "高精度 2~3s" = "Hohe Genauigkeit 2–3 s";
 "极速 ~0.3s" = "Sehr schnell ~0,3 s";
 "国内/海外多区" = "China und weitere Regionen";
@@ -620,7 +620,7 @@
 "原声复刻译音" = "Geklonte Sprecherstimme";
 "仅字幕" = "Nur Untertitel";
 "千问实时音视频翻译（阿里云百炼），延迟约 2.3 秒，国内与海外多地域可用，支持云端译音。" = "Qwen Echtzeit-Audio- und Videoübersetzung (Alibaba Cloud Model Studio): etwa 2,3 s Latenz, Regionen in und außerhalb von Festlandchina, übersetzte Sprache aus der Cloud.";
-"Google Gemini Live 专用同传模型，延迟约 2.5~3 秒，覆盖 70+ 语种连续同传，支持云端译音。" = "Dediziertes Dolmetschmodell von Google Gemini Live: etwa 2,5–3 s Latenz, fortlaufendes Dolmetschen in über 70 Sprachen, übersetzte Sprache aus der Cloud.";
+"Google Gemini 4 Live 专用同传模型，延迟 2 秒以内，覆盖 70+ 语种连续同传，支持云端译音。" = "Dediziertes Dolmetschmodell von Google Gemini 4 Live: unter 2 s Latenz, fortlaufendes Dolmetschen in über 70 Sprachen, übersetzte Sprache aus der Cloud.";
 "火山引擎豆包同声传译 2.0，延迟约 2~3 秒，国内直连，可生成复刻说话人音色的译音。" = "Volcengine Doubao Simultandolmetschen 2.0: etwa 2–3 s Latenz, direkter Zugang aus Festlandchina, übersetzte Sprache mit der geklonten Stimme des Sprechers.";
 "Soniox 实时转写翻译，定稿约 0.3 秒，支持 60+ 语种和句中混说；只返回字幕，不支持云端译音。" = "Soniox Echtzeit-Transkription und -Übersetzung: endgültiger Text nach etwa 0,3 s, über 60 Sprachen inklusive Sprachwechsel im Satz; nur Untertitel, keine übersetzte Sprache aus der Cloud.";
 "· 专用 API Key：千问AI平台（qianwenai.com）的 API Key；若改用阿里云百炼工作空间地址，则填写该工作空间所在地域的 API Key\n· 服务地址（高级设置）：默认值见上；也可换成 wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime 这类地域专属地址\n· 模型 ID（高级设置）：默认值见上\n· 断句方式、阈值、静音时长（高级设置）：一般保持默认" = "· Dienst-API-Schlüssel: ein API-Schlüssel der Qwen-AI-Plattform (qianwenai.com); bei einer Arbeitsbereichsadresse von Alibaba Cloud Model Studio ein API-Schlüssel aus der Region dieses Arbeitsbereichs\n· Dienstadresse (Erweiterte Einstellungen): Standardwert siehe oben; eine regionale Adresse wie wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime geht ebenfalls\n· Modell-ID (Erweiterte Einstellungen): Standardwert siehe oben\n· Satzerkennung, Schwellenwert und Stilledauer (Erweiterte Einstellungen): meist Standardwerte beibehalten";

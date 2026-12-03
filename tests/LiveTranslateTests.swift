@@ -677,25 +677,69 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         try check(!reencodedConfig.contains("appKey") && !reencodedConfig.contains("legacy-app-123"),
                   "legacy appKey dropped from re-encoded configuration")
 
-        // 3. Legacy Gemini default model auto-upgrades while custom Gemini models stay untouched.
-        let futureGeminiDefault = "models/gemini-3.8-live-native-audio"
-        let oldGeminiProfile = LiveServiceProfile(
-            id: "g-old", name: "Old Gemini",
-            endpoint: LiveServiceProfile.geminiDefaultEndpoint,
-            modelID: LiveServiceProfile.legacyGeminiDefaultModelID,
+        // 3. Legacy Gemini default models (v0.9.0 2.5-flash & v0.9.1/0.9.2 3.5-live-translate) auto-upgrade on the default endpoint
+        //    while custom endpoints, custom models, and multi-candidate customized entries stay untouched.
+        let futureGeminiDefault = "models/gemini-4.5-live-translate"
+        for legacyModel in [
+            LiveServiceProfile.legacyGeminiDefaultModelID,
+            LiveServiceProfile.legacyGemini35DefaultModelID,
+            "  " + LiveServiceProfile.legacyGemini35DefaultModelID + " ",
+        ] {
+            let oldGeminiProfile = LiveServiceProfile(
+                id: "g-old", name: "Old Gemini",
+                endpoint: LiveServiceProfile.geminiDefaultEndpoint,
+                modelID: legacyModel,
+                protocolID: LiveServiceProfile.geminiProtocolID,
+                version: LiveServiceProfile.geminiVersion
+            )
+            let upgradedCatalog = LiveServiceCatalog.migrate(
+                profiles: [oldGeminiProfile],
+                selectedID: "g-old",
+                currentGeminiDefaultModel: futureGeminiDefault
+            )
+            try check(upgradedCatalog.selectedID == LiveServiceProfile.geminiDefaultID, "legacy Gemini selection maps to gemini-default")
+            try check(upgradedCatalog.selected.modelID == futureGeminiDefault, "legacy default Gemini model auto-upgrades to current default: \(legacyModel)")
+            try check(!oldGeminiProfile.isCustomizedFromDefault(geminiDefaultModel: futureGeminiDefault), "legacy default Gemini model is not treated as customized: \(legacyModel)")
+        }
+
+        // Custom proxy endpoint with a legacy default model ID keeps its pinned model verbatim.
+        let proxyGemini = LiveServiceProfile(
+            id: "g-proxy", name: "Proxy Gemini",
+            endpoint: "wss://gemini-proxy.example.com/ws/BidiGenerateContent",
+            modelID: LiveServiceProfile.legacyGemini35DefaultModelID,
             protocolID: LiveServiceProfile.geminiProtocolID,
             version: LiveServiceProfile.geminiVersion
         )
-        let upgradedCatalog = LiveServiceCatalog.migrate(
-            profiles: [oldGeminiProfile],
-            selectedID: "g-old",
+        let proxyMigrated = LiveServiceCatalog.migrate(
+            profiles: [proxyGemini],
+            selectedID: "g-proxy",
             currentGeminiDefaultModel: futureGeminiDefault
         )
-        try check(upgradedCatalog.selectedID == LiveServiceProfile.geminiDefaultID, "legacy Gemini selection maps to gemini-default")
-        try check(upgradedCatalog.selected.modelID == futureGeminiDefault, "legacy default Gemini model auto-upgrades to current default")
+        try check(proxyMigrated.selected.modelID == LiveServiceProfile.legacyGemini35DefaultModelID
+                  && proxyMigrated.selected.endpoint == proxyGemini.endpoint,
+                  "custom endpoint preserves legacy Gemini model ID without rewriting")
+
+        // Multi-candidate Gemini migration: a customized Gemini entry beats a legacy 3.5 default entry when another protocol is selected.
+        let legacy35Candidate = LiveServiceProfile.geminiDefault(modelID: LiveServiceProfile.legacyGemini35DefaultModelID)
+        let customGeminiCandidate = LiveServiceProfile(
+            id: "g-custom-win", name: "Gemini Custom",
+            endpoint: LiveServiceProfile.geminiDefaultEndpoint,
+            modelID: "models/gemini-4-live",
+            protocolID: LiveServiceProfile.geminiProtocolID,
+            version: LiveServiceProfile.geminiVersion
+        )
+        let competingCatalog = LiveServiceCatalog.migrate(
+            profiles: [LiveServiceProfile.qwenDefault(), legacy35Candidate, customGeminiCandidate],
+            selectedID: LiveServiceProfile.qwenDefaultID,
+            currentGeminiDefaultModel: futureGeminiDefault
+        )
+        try check(competingCatalog.profile(id: LiveServiceProfile.geminiDefaultID)?.modelID == "models/gemini-4-live",
+                  "customized Gemini candidate wins over legacy 3.5 default candidate during migration")
 
         for customModel in [
+            "models/gemini-4-live",
             "models/gemini-3.8-live",
+            "projects/my-proj/locations/us-central1/publishers/google/models/gemini-4-live-translate",
             "projects/my-proj/locations/us-central1/publishers/google/models/gemini-live-2.5-flash-native-audio",
         ] {
             let customGemini = LiveServiceProfile(
@@ -754,10 +798,10 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
 
     @MainActor static func runGeminiLiveTests(audioURL: URL) async throws {
         // 1. Protocol switching, default model, model classification, URL validation, and backward-compatible decoding.
-        try check(GeminiLiveProtocol.defaultModelID == "models/gemini-3.5-live-translate-preview",
-                  "Gemini default model upgraded to dedicated live-translate model")
-        try check(LiveServiceProfile.geminiDefaultModelID == "models/gemini-3.5-live-translate-preview",
-                  "LiveServiceProfile inherits Gemini default live-translate model")
+        try check(GeminiLiveProtocol.defaultModelID == "models/gemini-4-live-translate",
+                  "Gemini default model upgraded to Gemini 4 Live Translate")
+        try check(LiveServiceProfile.geminiDefaultModelID == "models/gemini-4-live-translate",
+                  "LiveServiceProfile inherits Gemini 4 default live-translate model")
 
         let qwenDefault = LiveServiceProfile()
         let switchedToGemini = qwenDefault.switchingProtocol(to: LiveServiceProfile.geminiProtocolID)
@@ -766,6 +810,11 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         try check(switchedToGemini.modelID == GeminiLiveProtocol.defaultModelID, "Gemini default model populated")
         let switchedBack = switchedToGemini.switchingProtocol(to: LiveServiceProfile.qwenProtocolID)
         try check(switchedBack.endpoint == LiveServiceProfile.qwenDefaultEndpoint && switchedBack.modelID == LiveServiceProfile.qwenDefaultModelID, "switch back to Qwen defaults")
+        let switchedFromLegacy35 = LiveServiceProfile.geminiDefault(modelID: LiveServiceProfile.legacyGemini35DefaultModelID)
+            .switchingProtocol(to: LiveServiceProfile.qwenProtocolID)
+        try check(switchedFromLegacy35.endpoint == LiveServiceProfile.qwenDefaultEndpoint
+                  && switchedFromLegacy35.modelID == LiveServiceProfile.qwenDefaultModelID,
+                  "switchingProtocol replaces legacy 3.5 Gemini default model with target protocol default")
 
         var custom = qwenDefault
         custom.endpoint = "wss://proxy.example.com/live"
@@ -773,21 +822,40 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         let customGemini = custom.switchingProtocol(to: LiveServiceProfile.geminiProtocolID)
         try check(customGemini.endpoint == "wss://proxy.example.com/live" && customGemini.modelID == "custom-model", "custom values preserved across protocol switch")
 
-        try check(GeminiLiveProtocol.normalizedModelName("gemini-3.5-live-translate-preview") == "models/gemini-3.5-live-translate-preview", "auto-prefix models/ for live-translate")
+        try check(GeminiLiveProtocol.normalizedModelName("gemini-4-live-translate") == "models/gemini-4-live-translate", "auto-prefix models/ for Gemini 4 live-translate")
+        try check(GeminiLiveProtocol.normalizedModelName("gemini-3.5-live-translate-preview") == "models/gemini-3.5-live-translate-preview", "auto-prefix models/ for legacy live-translate")
         try check(GeminiLiveProtocol.normalizedModelName("gemini-2.5-flash-native-audio-preview-12-2025") == "models/gemini-2.5-flash-native-audio-preview-12-2025", "auto-prefix models/")
         try check(GeminiLiveProtocol.normalizedModelName("models/gemini-2.0-flash-exp") == "models/gemini-2.0-flash-exp", "keep models/ prefix")
         let vertexModel = "projects/p/locations/us-central1/publishers/google/models/gemini-live-2.5-flash-native-audio"
-        let vertexTranslateModel = "projects/p/locations/us-central1/publishers/google/models/gemini-3.5-live-translate-preview"
+        let vertexTranslateModel = "projects/p/locations/us-central1/publishers/google/models/gemini-4-live-translate"
+        let vertex4LiveModel = "projects/p/locations/us-central1/publishers/google/models/gemini-4-live"
         let vertex38LiveModel = "projects/p/locations/us-central1/publishers/google/models/gemini-3.8-live"
         try check(GeminiLiveProtocol.normalizedModelName(vertexModel) == vertexModel, "preserve Vertex AI model path")
         try check(GeminiLiveProtocol.normalizedModelName(vertexTranslateModel) == vertexTranslateModel, "preserve Vertex AI live-translate model path")
 
         // Model classification across bare, models/, and Vertex AI paths.
-        for dedicated in ["gemini-3.5-live-translate-preview", "models/gemini-3.5-live-translate-preview", vertexTranslateModel] {
+        for dedicated in [
+            "gemini-4-live-translate",
+            "models/gemini-4-live-translate",
+            "gemini-3.5-live-translate-preview",
+            "models/gemini-3.5-live-translate-preview",
+            vertexTranslateModel,
+        ] {
             try check(GeminiLiveProtocol.isDedicatedTranslateModel(modelID: dedicated), "dedicated translate model recognized: \(dedicated)")
             try check(GeminiLiveProtocol.requiresAudioModality(modelID: dedicated), "dedicated translate model requires AUDIO modality: \(dedicated)")
         }
         for audioOnlyGeneral in [
+            "gemini-4-live",
+            "models/gemini-4-live",
+            "models/gemini-4-live-preview",
+            "models/gemini-4-live-001",
+            "models/gemini-4.0-live",
+            "models/gemini-4-flash-live",
+            "models/gemini-4.0-flash-live-preview",
+            "models/gemini-4-pro-live",
+            "models/gemini-live-4",
+            vertex4LiveModel,
+            "projects/my-live-translate-app/locations/us-central1/publishers/google/models/gemini-4-live",
             "models/gemini-3.8-live",
             vertex38LiveModel,
             "models/gemini-3.1-flash-live-preview",
@@ -798,8 +866,17 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             try check(!GeminiLiveProtocol.isDedicatedTranslateModel(modelID: audioOnlyGeneral), "general Live model not classified as dedicated translate: \(audioOnlyGeneral)")
             try check(GeminiLiveProtocol.requiresAudioModality(modelID: audioOnlyGeneral), "audio-only general Live model requires AUDIO modality: \(audioOnlyGeneral)")
         }
-        try check(!GeminiLiveProtocol.isDedicatedTranslateModel(modelID: "models/gemini-2.0-flash-exp"), "legacy model not dedicated translate")
-        try check(!GeminiLiveProtocol.requiresAudioModality(modelID: "models/gemini-2.0-flash-exp"), "legacy model supports TEXT modality")
+        for textCapable in [
+            "models/gemini-2.0-flash-exp",
+            "models/gemini-2.4-live",
+            "models/gemini-2.0-flash-2024-live",
+            "models/gemini-40-live",
+            "projects/my-4-live-app/locations/us-central1/publishers/google/models/gemini-2.0-flash-exp",
+            "projects/my-live-translate-app/locations/us-central1/publishers/google/models/gemini-2.0-flash-exp",
+        ] {
+            try check(!GeminiLiveProtocol.isDedicatedTranslateModel(modelID: textCapable), "text-capable model not dedicated translate: \(textCapable)")
+            try check(!GeminiLiveProtocol.requiresAudioModality(modelID: textCapable), "text-capable model supports TEXT modality: \(textCapable)")
+        }
 
         // BCP-47 targetLanguageCode mapping for all app target languages.
         for (appLang, expectedBCP47) in [
@@ -858,8 +935,8 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         let dedicatedGen = (dedicatedSetup["generationConfig"] as! [String: Any])
         let dedicatedModalities = (dedicatedGen["responseModalities"] as! [String])
         let dedicatedTC = (dedicatedGen["translationConfig"] as? [String: Any])
-        try check(dedicatedSetup["model"] as? String == "models/gemini-3.5-live-translate-preview",
-                  "dedicated setup uses default live-translate model")
+        try check(dedicatedSetup["model"] as? String == "models/gemini-4-live-translate",
+                  "dedicated setup uses default Gemini 4 live-translate model")
         try check(dedicatedModalities == ["AUDIO"] && dedicatedSetup["outputAudioTranscription"] != nil && dedicatedSetup["inputAudioTranscription"] != nil,
                   "dedicated live-translate model requests AUDIO + input/outputAudioTranscription even when audioOutput is false")
         try check(dedicatedSetup["translationConfig"] == nil && dedicatedSetup["systemInstruction"] == nil,
@@ -868,6 +945,7 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
                   "dedicated live-translate sets targetLanguageCode=zh-Hans and echoTargetLanguage=false")
 
         for generalModel in [
+            "models/gemini-4-live",
             "models/gemini-3.8-live",
             "models/gemini-3.1-flash-live-preview",
             "models/gemini-2.5-flash-native-audio-preview-12-2025",
@@ -1027,6 +1105,7 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         }
 
         for compatModel in [
+            "models/gemini-4-live",
             "models/gemini-3.8-live",
             "models/gemini-3.1-flash-live-preview",
             "models/gemini-2.5-flash-native-audio-preview-12-2025",
@@ -2015,6 +2094,9 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
             try check(guide.tags.count == 3 && guide.guideURL.scheme == "https", "guide for \(profile.name)")
         }
         try check(LiveServiceGuide.forProfile(soniox).tags.contains("仅字幕"), "Soniox card says subtitles only")
+        let geminiGuide = LiveServiceGuide.forProfile(LiveServiceProfile.geminiDefault())
+        try check(geminiGuide.protocolLine.contains("models/gemini-4-live-translate") && geminiGuide.tags.contains("高精度 <2s"),
+                  "Gemini card advertises Gemini 4 Live Translate and <2s latency")
 
         // 6. AppModel end-to-end: test connection, record a file, keep the speech preference for the other services.
         let suite = "recorder.soniox.tests.\(UUID().uuidString)"

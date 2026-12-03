@@ -172,6 +172,7 @@ class SonioxLiveTests {
             assertFalse(prompt.contains("never-shown"))
         }
         assertTrue(LiveServiceGuide.protocolLine(LiveServiceProfile.sonioxDefault()).contains("stt-rt-v6"))
+        assertTrue(LiveServiceGuide.protocolLine(LiveServiceProfile.geminiDefault()).contains("models/gemini-4-live-translate"))
     }
 
     @Test

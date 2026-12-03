@@ -609,7 +609,7 @@
 /* Soniox low-latency service, service guide cards and AI setup prompts (#62) */
 "极速档 · 仅字幕" = "Fastest · Subtitles only";
 "高精度 ~2.3s" = "Accurate ~2.3s";
-"高精度 2.5~3s" = "Accurate 2.5–3s";
+"高精度 <2s" = "Accurate <2s";
 "高精度 2~3s" = "Accurate 2–3s";
 "极速 ~0.3s" = "Fastest ~0.3s";
 "国内/海外多区" = "China & global regions";
@@ -620,7 +620,7 @@
 "原声复刻译音" = "Voice-cloned speech";
 "仅字幕" = "Subtitles only";
 "千问实时音视频翻译（阿里云百炼），延迟约 2.3 秒，国内与海外多地域可用，支持云端译音。" = "Qwen real-time audio and video translation (Alibaba Cloud Model Studio): about 2.3 s latency, regions in and outside mainland China, cloud speech output.";
-"Google Gemini Live 专用同传模型，延迟约 2.5~3 秒，覆盖 70+ 语种连续同传，支持云端译音。" = "Google Gemini Live dedicated interpretation model: about 2.5–3 s latency, continuous interpretation in 70+ languages, cloud speech output.";
+"Google Gemini 4 Live 专用同传模型，延迟 2 秒以内，覆盖 70+ 语种连续同传，支持云端译音。" = "Google Gemini 4 Live dedicated interpretation model: under 2 s latency, continuous interpretation in 70+ languages, cloud speech output.";
 "火山引擎豆包同声传译 2.0，延迟约 2~3 秒，国内直连，可生成复刻说话人音色的译音。" = "Volcengine Doubao Simultaneous Interpretation 2.0: about 2–3 s latency, direct access in mainland China, speech in the speaker's cloned voice.";
 "Soniox 实时转写翻译，定稿约 0.3 秒，支持 60+ 语种和句中混说；只返回字幕，不支持云端译音。" = "Soniox real-time transcription and translation: final text in about 0.3 s, 60+ languages including mid-sentence switching; subtitles only, no cloud speech output.";
 "· 专用 API Key：千问AI平台（qianwenai.com）的 API Key；若改用阿里云百炼工作空间地址，则填写该工作空间所在地域的 API Key\n· 服务地址（高级设置）：默认值见上；也可换成 wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime 这类地域专属地址\n· 模型 ID（高级设置）：默认值见上\n· 断句方式、阈值、静音时长（高级设置）：一般保持默认" = "· Service API Key: an API key from the Qwen AI platform (qianwenai.com); if you switch to an Alibaba Cloud Model Studio workspace address, use an API key from that workspace's region\n· Service Address (Advanced Settings): default shown above; a regional address such as wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime also works\n· Model ID (Advanced Settings): default shown above\n· Turn detection, threshold and silence duration (Advanced Settings): usually keep the defaults";

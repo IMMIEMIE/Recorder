@@ -609,7 +609,7 @@
 /* Soniox low-latency service, service guide cards and AI setup prompts (#62) */
 "极速档 · 仅字幕" = "Ultrarrápido · Solo subtítulos";
 "高精度 ~2.3s" = "Alta precisión ~2,3 s";
-"高精度 2.5~3s" = "Alta precisión 2,5–3 s";
+"高精度 <2s" = "Alta precisión <2 s";
 "高精度 2~3s" = "Alta precisión 2–3 s";
 "极速 ~0.3s" = "Ultrarrápido ~0,3 s";
 "国内/海外多区" = "China y otras regiones";
@@ -620,7 +620,7 @@
 "原声复刻译音" = "Voz clonada del hablante";
 "仅字幕" = "Solo subtítulos";
 "千问实时音视频翻译（阿里云百炼），延迟约 2.3 秒，国内与海外多地域可用，支持云端译音。" = "Traducción de audio y vídeo en tiempo real de Qwen (Alibaba Cloud Model Studio): unos 2,3 s de latencia, regiones dentro y fuera de China continental y voz traducida en la nube.";
-"Google Gemini Live 专用同传模型，延迟约 2.5~3 秒，覆盖 70+ 语种连续同传，支持云端译音。" = "Modelo de interpretación dedicado de Google Gemini Live: unos 2,5–3 s de latencia, interpretación continua en más de 70 idiomas y voz traducida en la nube.";
+"Google Gemini 4 Live 专用同传模型，延迟 2 秒以内，覆盖 70+ 语种连续同传，支持云端译音。" = "Modelo de interpretación dedicado de Google Gemini 4 Live: menos de 2 s de latencia, interpretación continua en más de 70 idiomas y voz traducida en la nube.";
 "火山引擎豆包同声传译 2.0，延迟约 2~3 秒，国内直连，可生成复刻说话人音色的译音。" = "Interpretación simultánea 2.0 de Volcengine Doubao: unos 2–3 s de latencia, acceso directo desde China continental y voz traducida con la voz clonada del hablante.";
 "Soniox 实时转写翻译，定稿约 0.3 秒，支持 60+ 语种和句中混说；只返回字幕，不支持云端译音。" = "Transcripción y traducción en tiempo real de Soniox: texto final en unos 0,3 s, más de 60 idiomas y cambios de idioma dentro de una frase; solo subtítulos, sin voz traducida en la nube.";
 "· 专用 API Key：千问AI平台（qianwenai.com）的 API Key；若改用阿里云百炼工作空间地址，则填写该工作空间所在地域的 API Key\n· 服务地址（高级设置）：默认值见上；也可换成 wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime 这类地域专属地址\n· 模型 ID（高级设置）：默认值见上\n· 断句方式、阈值、静音时长（高级设置）：一般保持默认" = "· API Key del servicio: una API Key de la plataforma Qwen AI (qianwenai.com); si usa una dirección de espacio de trabajo de Alibaba Cloud Model Studio, una API Key de la región de ese espacio\n· Dirección del servicio (Ajustes avanzados): valor predeterminado indicado arriba; también sirve una dirección regional como wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime\n· ID del modelo (Ajustes avanzados): valor predeterminado indicado arriba\n· Detección de turnos, umbral y duración del silencio (Ajustes avanzados): normalmente se dejan como están";

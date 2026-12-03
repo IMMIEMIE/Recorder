@@ -334,7 +334,7 @@
     <string name="service_reset_done">Default service parameters restored.</string>
     <string name="service_subtitle_soniox">Fastest · Subtitles only</string>
     <string name="tag_precision_qwen">Accurate ~2.3s</string>
-    <string name="tag_precision_gemini">Accurate 2.5–3s</string>
+    <string name="tag_precision_gemini">Accurate &lt;2s</string>
     <string name="tag_precision_volc">Accurate 2–3s</string>
     <string name="tag_fast_soniox">Fastest ~0.3s</string>
     <string name="tag_network_multi_region">China &amp; global regions</string>
@@ -345,7 +345,7 @@
     <string name="tag_speech_voice_clone">Voice-cloned speech</string>
     <string name="tag_subtitles_only">Subtitles only</string>
     <string name="service_summary_qwen">Qwen real-time audio and video translation (Alibaba Cloud Model Studio): about 2.3 s latency, regions in and outside mainland China, cloud speech output.</string>
-    <string name="service_summary_gemini">Google Gemini Live dedicated interpretation model: about 2.5–3 s latency, continuous interpretation in 70+ languages, cloud speech output.</string>
+    <string name="service_summary_gemini">Google Gemini 4 Live dedicated interpretation model: under 2 s latency, continuous interpretation in 70+ languages, cloud speech output.</string>
     <string name="service_summary_volc">Volcengine Doubao Simultaneous Interpretation 2.0: about 2–3 s latency, direct access in mainland China, speech in the speaker\'s cloned voice.</string>
     <string name="service_summary_soniox">Soniox real-time transcription and translation: final text in about 0.3 s, 60+ languages including mid-sentence switching; subtitles only, no cloud speech output.</string>
     <string name="service_prompt_fields_qwen">· Service API Key: an API key from the Qwen AI platform (qianwenai.com); if you switch to an Alibaba Cloud Model Studio workspace address, use an API key from that workspace\'s region\n· Service Address (Advanced Settings): default shown above; a regional address such as wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime also works\n· Model ID (Advanced Settings): default shown above\n· Turn detection, threshold and silence duration (Advanced Settings): usually keep the defaults</string>
