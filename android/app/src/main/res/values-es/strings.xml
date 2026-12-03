@@ -334,7 +334,7 @@
     <string name="service_reset_done">Parámetros predeterminados del servicio restablecidos.</string>
     <string name="service_subtitle_soniox">Ultrarrápido · Solo subtítulos</string>
     <string name="tag_precision_qwen">Alta precisión ~2,3 s</string>
-    <string name="tag_precision_gemini">Alta precisión 2,5–3 s</string>
+    <string name="tag_precision_gemini">Alta precisión &lt;2 s</string>
     <string name="tag_precision_volc">Alta precisión 2–3 s</string>
     <string name="tag_fast_soniox">Ultrarrápido ~0,3 s</string>
     <string name="tag_network_multi_region">China y otras regiones</string>
@@ -345,7 +345,7 @@
     <string name="tag_speech_voice_clone">Voz clonada del hablante</string>
     <string name="tag_subtitles_only">Solo subtítulos</string>
     <string name="service_summary_qwen">Traducción de audio y vídeo en tiempo real de Qwen (Alibaba Cloud Model Studio): unos 2,3 s de latencia, regiones dentro y fuera de China continental y voz traducida en la nube.</string>
-    <string name="service_summary_gemini">Modelo de interpretación dedicado de Google Gemini Live: unos 2,5–3 s de latencia, interpretación continua en más de 70 idiomas y voz traducida en la nube.</string>
+    <string name="service_summary_gemini">Modelo de interpretación dedicado de Google Gemini 4 Live: menos de 2 s de latencia, interpretación continua en más de 70 idiomas y voz traducida en la nube.</string>
     <string name="service_summary_volc">Interpretación simultánea 2.0 de Volcengine Doubao: unos 2–3 s de latencia, acceso directo desde China continental y voz traducida con la voz clonada del hablante.</string>
     <string name="service_summary_soniox">Transcripción y traducción en tiempo real de Soniox: texto final en unos 0,3 s, más de 60 idiomas y cambios de idioma dentro de una frase; solo subtítulos, sin voz traducida en la nube.</string>
     <string name="service_prompt_fields_qwen">· API Key del servicio: una API Key de la plataforma Qwen AI (qianwenai.com); si usa una dirección de espacio de trabajo de Alibaba Cloud Model Studio, una API Key de la región de ese espacio\n· Dirección del servicio (Ajustes avanzados): valor predeterminado indicado arriba; también sirve una dirección regional como wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime\n· ID del modelo (Ajustes avanzados): valor predeterminado indicado arriba\n· Detección de turnos, umbral y duración del silencio (Ajustes avanzados): normalmente se dejan como están</string>

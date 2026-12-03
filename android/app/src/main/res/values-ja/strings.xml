@@ -334,7 +334,7 @@
     <string name="service_reset_done">現在のサービスのデフォルト設定を復元しました。</string>
     <string name="service_subtitle_soniox">超低遅延 · 字幕のみ</string>
     <string name="tag_precision_qwen">高精度 ~2.3秒</string>
-    <string name="tag_precision_gemini">高精度 2.5〜3秒</string>
+    <string name="tag_precision_gemini">高精度 &lt;2秒</string>
     <string name="tag_precision_volc">高精度 2〜3秒</string>
     <string name="tag_fast_soniox">超低遅延 ~0.3秒</string>
     <string name="tag_network_multi_region">中国本土/海外の複数リージョン</string>
@@ -345,7 +345,7 @@
     <string name="tag_speech_voice_clone">話者の声で訳音声</string>
     <string name="tag_subtitles_only">字幕のみ</string>
     <string name="service_summary_qwen">Qwen リアルタイム音声・動画翻訳（Alibaba Cloud Model Studio）。遅延は約 2.3 秒、中国本土と海外の複数リージョンで利用でき、クラウド訳音声に対応。</string>
-    <string name="service_summary_gemini">Google Gemini Live の同時通訳専用モデル。遅延は約 2.5〜3 秒、70 以上の言語で連続通訳でき、クラウド訳音声に対応。</string>
+    <string name="service_summary_gemini">Google Gemini 4 Live の同時通訳専用モデル。遅延は 2 秒未満、70 以上の言語で連続通訳でき、クラウド訳音声に対応。</string>
     <string name="service_summary_volc">Volcengine Doubao 同時通訳 2.0。遅延は約 2〜3 秒、中国本土から直接接続でき、話者の声を再現した訳音声を生成。</string>
     <string name="service_summary_soniox">Soniox リアルタイム文字起こし・翻訳。確定まで約 0.3 秒、60 以上の言語と文中の言語切り替えに対応。字幕のみで、クラウド訳音声はありません。</string>
     <string name="service_prompt_fields_qwen">· 専用 API Key：Qwen AI プラットフォーム（qianwenai.com）の API Key。Alibaba Cloud Model Studio のワークスペースアドレスを使う場合は、そのワークスペースのリージョンの API Key\n· サービスアドレス（詳細設定）：既定値は上記のとおり。wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime のようなリージョン専用アドレスも使用可\n· モデル ID（詳細設定）：既定値は上記のとおり\n· 区切り方式・しきい値・無音時間（詳細設定）：通常は既定値のまま</string>

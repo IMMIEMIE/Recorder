@@ -44,7 +44,7 @@ data class LiveServiceProfile(
         val endpointCustomized = endpoint.trim() != base.endpoint
         val trimmedModel = modelID.trim()
         val modelMatchesDefault = trimmedModel == base.modelID ||
-            (isGeminiLive && trimmedModel == LEGACY_GEMINI_DEFAULT_MODEL)
+            (isGeminiLive && trimmedModel in LEGACY_GEMINI_DEFAULT_MODELS)
         val modelCustomized = !modelMatchesDefault
         if (isVolcAst) {
             return endpointCustomized || modelCustomized || sourceLanguage.isNotBlank()
@@ -100,10 +100,9 @@ data class LiveServiceProfile(
         val knownModels = setOf(
             LiveTranslateConfig.MODEL,
             GEMINI_DEFAULT_MODEL,
-            LEGACY_GEMINI_DEFAULT_MODEL,
             VOLC_AST_DEFAULT_RESOURCE_ID,
             SONIOX_DEFAULT_MODEL,
-        )
+        ) + LEGACY_GEMINI_DEFAULT_MODELS
         val knownNames = setOf(QWEN_DISPLAY_NAME, GEMINI_DISPLAY_NAME, VOLC_AST_DISPLAY_NAME, SONIOX_DISPLAY_NAME)
 
         val trimmedEndpoint = endpoint.trim()
@@ -168,6 +167,11 @@ data class LiveServiceProfile(
         const val GEMINI_DEFAULT_ENDPOINT = GeminiLiveAdapter.DEFAULT_ENDPOINT
         const val GEMINI_DEFAULT_MODEL = GeminiLiveAdapter.DEFAULT_MODEL
         const val LEGACY_GEMINI_DEFAULT_MODEL = "models/gemini-2.5-flash-native-audio-preview-12-2025"
+        const val LEGACY_GEMINI_35_DEFAULT_MODEL = "models/gemini-3.5-live-translate-preview"
+        val LEGACY_GEMINI_DEFAULT_MODELS: Set<String> = setOf(
+            LEGACY_GEMINI_DEFAULT_MODEL,
+            LEGACY_GEMINI_35_DEFAULT_MODEL,
+        )
 
         const val VOLC_AST_DEFAULT_ID = "volc-ast-default"
         const val VOLC_AST_DISPLAY_NAME = "Seed-LiveInterpret 2.0"
@@ -398,7 +402,7 @@ data class LiveServiceCatalog(val profiles: List<LiveServiceProfile>, val select
                 } else {
                     val upgradedModel = if (
                         baseSlot.protocolID == LiveServiceProfile.GEMINI_PROTOCOL_ID &&
-                        chosen.modelID == LiveServiceProfile.LEGACY_GEMINI_DEFAULT_MODEL
+                        chosen.modelID in LiveServiceProfile.LEGACY_GEMINI_DEFAULT_MODELS
                     ) {
                         currentGeminiDefaultModel
                     } else {

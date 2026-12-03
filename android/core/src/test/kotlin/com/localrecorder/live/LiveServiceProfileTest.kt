@@ -129,29 +129,33 @@ class LiveServiceProfileTest {
 
     @Test
     fun legacyGeminiDefaultModelUpgradesAutomaticallyWhileCustomModelIsPreserved() {
-        val futureDefaultModel = "models/gemini-3.8-live-native-audio"
+        val futureDefaultModel = "models/gemini-4.5-live-translate"
 
-        val legacyDefaultJson = JSONObject()
-            .put("selectedID", "g-old")
-            .put(
-                "profiles",
-                JSONArray().put(
-                    LiveServiceProfile(
-                        id = "g-old",
-                        name = "Old Gemini",
-                        endpoint = LiveServiceProfile.GEMINI_DEFAULT_ENDPOINT,
-                        modelID = LiveServiceProfile.LEGACY_GEMINI_DEFAULT_MODEL,
-                        protocolID = LiveServiceProfile.GEMINI_PROTOCOL_ID,
-                        version = LiveServiceProfile.GEMINI_VERSION,
-                    ).json(),
-                ),
+        for (legacyModel in listOf(
+            LiveServiceProfile.LEGACY_GEMINI_DEFAULT_MODEL,
+            LiveServiceProfile.LEGACY_GEMINI_35_DEFAULT_MODEL,
+        )) {
+            val legacyProfile = LiveServiceProfile(
+                id = "g-old",
+                name = "Old Gemini",
+                endpoint = LiveServiceProfile.GEMINI_DEFAULT_ENDPOINT,
+                modelID = legacyModel,
+                protocolID = LiveServiceProfile.GEMINI_PROTOCOL_ID,
+                version = LiveServiceProfile.GEMINI_VERSION,
             )
-        val upgraded = LiveServiceCatalog.parse(legacyDefaultJson, currentGeminiDefaultModel = futureDefaultModel)
-        assertEquals(LiveServiceProfile.GEMINI_DEFAULT_ID, upgraded.selectedID)
-        assertEquals(futureDefaultModel, upgraded.selected.modelID)
+            assertFalse("legacy default model is not treated as customized: $legacyModel", legacyProfile.isCustomizedFromDefault(futureDefaultModel))
+            val legacyDefaultJson = JSONObject()
+                .put("selectedID", "g-old")
+                .put("profiles", JSONArray().put(legacyProfile.json()))
+            val upgraded = LiveServiceCatalog.parse(legacyDefaultJson, currentGeminiDefaultModel = futureDefaultModel)
+            assertEquals(LiveServiceProfile.GEMINI_DEFAULT_ID, upgraded.selectedID)
+            assertEquals("legacy model $legacyModel must upgrade", futureDefaultModel, upgraded.selected.modelID)
+        }
 
         val customModels = listOf(
+            "models/gemini-4-live",
             "models/gemini-3.8-live",
+            "projects/my-proj/locations/us-central1/publishers/google/models/gemini-4-live-translate",
             "projects/my-proj/locations/us-central1/publishers/google/models/gemini-live-2.5-flash-native-audio",
         )
         for (customModel in customModels) {

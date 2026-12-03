@@ -334,7 +334,7 @@
     <string name="service_reset_done">சேவையின் இயல்புநிலை அளவுருக்கள் மீட்டமைக்கப்பட்டன.</string>
     <string name="service_subtitle_soniox">மிக வேகம் · வசனம் மட்டும்</string>
     <string name="tag_precision_qwen">உயர் துல்லியம் ~2.3வி</string>
-    <string name="tag_precision_gemini">உயர் துல்லியம் 2.5–3வி</string>
+    <string name="tag_precision_gemini">உயர் துல்லியம் &lt;2வி</string>
     <string name="tag_precision_volc">உயர் துல்லியம் 2–3வி</string>
     <string name="tag_fast_soniox">மிக வேகம் ~0.3வி</string>
     <string name="tag_network_multi_region">சீனா/வெளிநாட்டுப் பல பிராந்தியங்கள்</string>
@@ -345,7 +345,7 @@
     <string name="tag_speech_voice_clone">பேச்சாளர் குரல் நகல்</string>
     <string name="tag_subtitles_only">வசனம் மட்டும்</string>
     <string name="service_summary_qwen">Qwen நேரடி ஒலி/காணொளி மொழிபெயர்ப்பு (Alibaba Cloud Model Studio): சுமார் 2.3 வி தாமதம், சீனாவிலும் வெளிநாட்டிலும் பல பிராந்தியங்கள், மேகக் குரல் மொழிபெயர்ப்பு உண்டு.</string>
-    <string name="service_summary_gemini">Google Gemini Live சிறப்பு உடனடி மொழிபெயர்ப்பு மாதிரி: சுமார் 2.5–3 வி தாமதம், 70+ மொழிகளில் தொடர் மொழிபெயர்ப்பு, மேகக் குரல் மொழிபெயர்ப்பு உண்டு.</string>
+    <string name="service_summary_gemini">Google Gemini 4 Live சிறப்பு உடனடி மொழிபெயர்ப்பு மாதிரி: 2 வி-க்கும் குறைவான தாமதம், 70+ மொழிகளில் தொடர் மொழிபெயர்ப்பு, மேகக் குரல் மொழிபெயர்ப்பு உண்டு.</string>
     <string name="service_summary_volc">Volcengine Doubao உடனடி மொழிபெயர்ப்பு 2.0: சுமார் 2–3 வி தாமதம், சீனாவில் நேரடி இணைப்பு, பேச்சாளரின் குரலை நகலெடுத்த மொழிபெயர்ப்புக் குரல்.</string>
     <string name="service_summary_soniox">Soniox நேரடி எழுத்துப்பெயர்ப்பும் மொழிபெயர்ப்பும்: சுமார் 0.3 வி-ல் இறுதி உரை, 60+ மொழிகள், வாக்கியத்தின் நடுவே மொழி மாற்றமும் உண்டு; வசனம் மட்டும், மேகக் குரல் மொழிபெயர்ப்பு இல்லை.</string>
     <string name="service_prompt_fields_qwen">· சேவை API Key: Qwen AI தளத்தின் (qianwenai.com) API Key; Alibaba Cloud Model Studio பணியிட முகவரியைப் பயன்படுத்தினால், அந்தப் பணியிடப் பிராந்தியத்தின் API Key\n· சேவை முகவரி (மேம்பட்ட அமைப்புகள்): இயல்புநிலை மேலே உள்ளது; wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime போன்ற பிராந்திய முகவரியும் செல்லும்\n· மாதிரி ID (மேம்பட்ட அமைப்புகள்): இயல்புநிலை மேலே உள்ளது\n· வாக்கியப் பிரிப்பு முறை, வரம்பு, அமைதி நேரம் (மேம்பட்ட அமைப்புகள்): பொதுவாக இயல்புநிலையை வைத்திருங்கள்</string>

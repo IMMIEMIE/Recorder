@@ -5,7 +5,7 @@ enum GeminiLiveProtocol {
     static let protocolID = "gemini-live"
     static let version = "1.0"
     static let defaultEndpoint = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-    static let defaultModelID = "models/gemini-3.5-live-translate-preview"
+    static let defaultModelID = "models/gemini-4-live-translate"
 
     /// Normalizes a user-supplied model ID to the full resource name expected by `setup.model`.
     /// Preserves explicit `models/...` and Vertex AI `projects/.../locations/.../publishers/google/models/...` paths.
@@ -15,7 +15,7 @@ enum GeminiLiveProtocol {
         return "models/" + trimmed
     }
 
-    /// Dedicated Gemini Live Translate models (e.g. `gemini-3.5-live-translate-preview`) use
+    /// Dedicated Gemini Live Translate models (e.g. `gemini-4-live-translate`, `gemini-3.5-live-translate-preview`) use
     /// `setup.generationConfig.translationConfig` rather than conversational `systemInstruction` prompts.
     static func isDedicatedTranslateModel(modelID: String) -> Bool {
         modelID.lowercased().contains("live-translate")
@@ -28,6 +28,8 @@ enum GeminiLiveProtocol {
         let lower = modelID.lowercased()
         return isDedicatedTranslateModel(modelID: lower)
             || lower.contains("native-audio")
+            || lower.contains("4-live")
+            || lower.contains("4.0-live")
             || lower.contains("3.8-live")
             || lower.contains("3.1-flash-live")
     }

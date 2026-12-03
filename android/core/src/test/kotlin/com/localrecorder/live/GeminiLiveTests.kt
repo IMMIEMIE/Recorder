@@ -191,24 +191,36 @@ class GeminiLiveTests {
 
     @Test
     fun setupMessageAndModelNormalization() {
-        assertEquals("models/gemini-3.5-live-translate-preview", GeminiLiveAdapter.DEFAULT_MODEL)
-        assertEquals("models/gemini-3.5-live-translate-preview", LiveServiceProfile.GEMINI_DEFAULT_MODEL)
+        assertEquals("models/gemini-4-live-translate", GeminiLiveAdapter.DEFAULT_MODEL)
+        assertEquals("models/gemini-4-live-translate", LiveServiceProfile.GEMINI_DEFAULT_MODEL)
 
+        assertEquals("models/gemini-4-live-translate", GeminiLiveAdapter.normalizedModelName("gemini-4-live-translate"))
         assertEquals("models/gemini-3.5-live-translate-preview", GeminiLiveAdapter.normalizedModelName("gemini-3.5-live-translate-preview"))
         assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", GeminiLiveAdapter.normalizedModelName("gemini-2.5-flash-native-audio-preview-12-2025"))
         assertEquals("models/gemini-2.0-flash-exp", GeminiLiveAdapter.normalizedModelName("models/gemini-2.0-flash-exp"))
         val vertexModel = "projects/my-proj/locations/us-central1/publishers/google/models/gemini-live-2.5-flash-native-audio"
-        val vertexTranslateModel = "projects/my-proj/locations/us-central1/publishers/google/models/gemini-3.5-live-translate-preview"
+        val vertexTranslateModel = "projects/my-proj/locations/us-central1/publishers/google/models/gemini-4-live-translate"
+        val vertex4LiveModel = "projects/my-proj/locations/us-central1/publishers/google/models/gemini-4-live"
         val vertex38LiveModel = "projects/my-proj/locations/us-central1/publishers/google/models/gemini-3.8-live"
         assertEquals(vertexModel, GeminiLiveAdapter.normalizedModelName(vertexModel))
         assertEquals(vertexTranslateModel, GeminiLiveAdapter.normalizedModelName(vertexTranslateModel))
 
         // Model classification across bare, models/, and Vertex AI paths.
-        for (dedicated in listOf("gemini-3.5-live-translate-preview", "models/gemini-3.5-live-translate-preview", vertexTranslateModel)) {
+        for (dedicated in listOf(
+            "gemini-4-live-translate",
+            "models/gemini-4-live-translate",
+            "gemini-3.5-live-translate-preview",
+            "models/gemini-3.5-live-translate-preview",
+            vertexTranslateModel,
+        )) {
             assertTrue("dedicated translate model recognized: $dedicated", GeminiLiveAdapter.isDedicatedTranslateModel(dedicated))
             assertTrue("dedicated translate model requires AUDIO modality: $dedicated", GeminiLiveAdapter.requiresAudioModality(dedicated))
         }
         for (audioOnlyGeneral in listOf(
+            "gemini-4-live",
+            "models/gemini-4-live",
+            "models/gemini-4.0-live",
+            vertex4LiveModel,
             "models/gemini-3.8-live",
             vertex38LiveModel,
             "models/gemini-3.1-flash-live-preview",
@@ -246,7 +258,7 @@ class GeminiLiveTests {
         )
         val dedicatedSetup = GeminiLiveAdapter.setupMessage(dedicatedTextOnly).getJSONObject("setup")
         val dedicatedGen = dedicatedSetup.getJSONObject("generationConfig")
-        assertEquals("models/gemini-3.5-live-translate-preview", dedicatedSetup.getString("model"))
+        assertEquals("models/gemini-4-live-translate", dedicatedSetup.getString("model"))
         assertEquals("AUDIO", dedicatedGen.getJSONArray("responseModalities").getString(0))
         assertTrue(dedicatedSetup.has("inputAudioTranscription"))
         assertTrue(dedicatedSetup.has("outputAudioTranscription"))
@@ -258,6 +270,7 @@ class GeminiLiveTests {
 
         // General audio-only Live models keep systemInstruction, omit translationConfig, and still request AUDIO + outputAudioTranscription.
         for (generalModel in listOf(
+            "models/gemini-4-live",
             "models/gemini-3.8-live",
             "models/gemini-3.1-flash-live-preview",
             "gemini-2.5-flash-native-audio-preview-12-2025",
@@ -372,10 +385,11 @@ class GeminiLiveTests {
             assertNull(probe.error)
         }
 
-        // 2. General audio-only Live models (3.8-live, 3.1-flash-live, native-audio, Vertex AI) send systemInstruction
+        // 2. General audio-only Live models (4-live, 3.8-live, 3.1-flash-live, native-audio, Vertex AI) send systemInstruction
         //    without translationConfig and avoid 1007 in subtitle-only mode.
         val vertexModel = "projects/my-proj/locations/us-central1/publishers/google/models/gemini-live-2.5-flash-native-audio"
         for (compatModel in listOf(
+            "models/gemini-4-live",
             "models/gemini-3.8-live",
             "models/gemini-3.1-flash-live-preview",
             "models/gemini-2.5-flash-native-audio-preview-12-2025",

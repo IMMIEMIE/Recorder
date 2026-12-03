@@ -15,6 +15,11 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
     static let geminiDefaultEndpoint = GeminiLiveProtocol.defaultEndpoint
     static let geminiDefaultModelID = GeminiLiveProtocol.defaultModelID
     static let legacyGeminiDefaultModelID = "models/gemini-2.5-flash-native-audio-preview-12-2025"
+    static let legacyGemini35DefaultModelID = "models/gemini-3.5-live-translate-preview"
+    static let legacyGeminiDefaultModelIDs: Set<String> = [
+        legacyGeminiDefaultModelID,
+        legacyGemini35DefaultModelID,
+    ]
 
     static let volcAstDefaultID = "volc-ast-default"
     static let volcAstDisplayName = "Seed-LiveInterpret 2.0"
@@ -185,7 +190,7 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         let endpointCustomized = endpoint.trimmingCharacters(in: .whitespacesAndNewlines) != base.endpoint
         let trimmedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         let modelMatchesDefault = trimmedModel == base.modelID
-            || (isGeminiLive && trimmedModel == Self.legacyGeminiDefaultModelID)
+            || (isGeminiLive && Self.legacyGeminiDefaultModelIDs.contains(trimmedModel))
         let modelCustomized = !modelMatchesDefault
         if isVolcAst {
             return endpointCustomized || modelCustomized
@@ -236,13 +241,12 @@ struct LiveServiceProfile: Codable, Equatable, Identifiable {
         next.version = targetVersion
 
         let knownEndpoints = [Self.qwenDefaultEndpoint, Self.geminiDefaultEndpoint, Self.volcAstDefaultEndpoint, Self.sonioxDefaultEndpoint]
-        let knownModels = [
+        let knownModels = Set([
             Self.qwenDefaultModelID,
             Self.geminiDefaultModelID,
-            Self.legacyGeminiDefaultModelID,
             Self.volcAstDefaultResourceID,
             Self.sonioxDefaultModelID,
-        ]
+        ]).union(Self.legacyGeminiDefaultModelIDs)
         let knownNames = [Self.qwenDisplayName, Self.geminiDisplayName, Self.volcAstDisplayName, Self.sonioxDisplayName]
 
         let trimmedEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -460,7 +464,7 @@ struct LiveServiceCatalog: Codable, Equatable {
             winner.id = baseSlot.id
             winner.name = baseSlot.name
             if baseSlot.protocolID == LiveServiceProfile.geminiProtocolID,
-               winner.modelID == LiveServiceProfile.legacyGeminiDefaultModelID {
+               LiveServiceProfile.legacyGeminiDefaultModelIDs.contains(winner.modelID) {
                 winner.modelID = currentGeminiDefaultModel
             }
             return winner

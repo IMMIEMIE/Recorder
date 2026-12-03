@@ -9,7 +9,7 @@
 | 服务 | 档位与延迟 | 适用网络 | 云端译音 | 对接指南 |
 | --- | --- | --- | --- | --- |
 | Qwen LiveTranslate（`qwen-livetranslate` 3.8） | 高精度，约 2.3 秒 | 国内/海外多地域 | 支持 | [千问AI平台：实时音视频翻译](https://platform.qianwenai.com/docs/developer-guides/speech/realtime-translation) |
-| Gemini Live（`gemini-live` 1.0） | 高精度，约 2.5~3 秒，70+ 语种 | 需能访问 Google | 支持 | [Gemini API：Live Translate](https://ai.google.dev/gemini-api/docs/live-api/live-translate) |
+| Gemini Live（`gemini-live` 1.0） | 高精度，2 秒以内，70+ 语种 | 需能访问 Google | 支持 | [Gemini API：Live Translate](https://ai.google.dev/gemini-api/docs/live-api/live-translate) |
 | Seed-LiveInterpret 2.0（`volc-ast` 2.0） | 高精度，约 2~3 秒 | 国内直连 | 支持，可复刻说话人音色 | [火山引擎：同声传译 2.0](https://www.volcengine.com/docs/6561/1756902) |
 | Soniox（`soniox-rt` 1.0） | 极速，定稿约 0.3 秒，60+ 语种、句中混说 | 海外服务 | 不支持（仅字幕） | [Soniox：实时翻译](https://docs.soniox.com/translation/stt-translation/rt-translation) |
 
@@ -30,7 +30,7 @@
 
 - 专用 API Key：Google AI Studio 创建的 API Key（`AIza…`），通过 `x-goog-api-key` 请求头发送；使用 Vertex AI 时填写 OAuth 访问令牌（`Authorization: Bearer`）。
 - 服务地址（高级设置）：AI Studio 保持默认；Vertex AI 改为对应区域的 `aiplatform.googleapis.com` 地址。
-- 模型 ID（高级设置）：默认 `models/gemini-3.5-live-translate-preview`；Vertex AI 填写 `projects/…/models/…` 完整路径。
+- 模型 ID（高级设置）：默认 `models/gemini-4-live-translate`；Vertex AI 填写 `projects/…/models/…` 完整路径。
 
 ### Seed-LiveInterpret 2.0
 

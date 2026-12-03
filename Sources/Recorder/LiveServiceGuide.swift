@@ -62,8 +62,8 @@ struct LiveServiceGuide: Equatable {
         }
         if profile.isGeminiLive {
             return LiveServiceGuide(
-                tags: ["高精度 2.5~3s", "需访问 Google", "支持译音"],
-                summary: "Google Gemini Live 专用同传模型，延迟约 2.5~3 秒，覆盖 70+ 语种连续同传，支持云端译音。",
+                tags: ["高精度 <2s", "需访问 Google", "支持译音"],
+                summary: "Google Gemini 4 Live 专用同传模型，延迟 2 秒以内，覆盖 70+ 语种连续同传，支持云端译音。",
                 guideURL: URL(string: "https://ai.google.dev/gemini-api/docs/live-api/live-translate")!,
                 protocolLine: "Gemini Live API (\(GeminiLiveProtocol.protocolID) \(GeminiLiveProtocol.version), BidiGenerateContent) · WebSocket \(GeminiLiveProtocol.defaultEndpoint) · model \(GeminiLiveProtocol.defaultModelID)",
                 fields: """

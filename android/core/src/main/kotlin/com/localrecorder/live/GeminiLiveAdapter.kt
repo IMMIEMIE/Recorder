@@ -10,7 +10,7 @@ internal object GeminiLiveAdapter {
     const val PROTOCOL_ID = "gemini-live"
     const val VERSION = "1.0"
     const val DEFAULT_ENDPOINT = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-    const val DEFAULT_MODEL = "models/gemini-3.5-live-translate-preview"
+    const val DEFAULT_MODEL = "models/gemini-4-live-translate"
 
     /**
      * Normalizes a user-supplied model ID to the full resource name expected by `setup.model`.
@@ -22,7 +22,7 @@ internal object GeminiLiveAdapter {
     }
 
     /**
-     * Dedicated Gemini Live Translate models (e.g. `gemini-3.5-live-translate-preview`) use
+     * Dedicated Gemini Live Translate models (e.g. `gemini-4-live-translate`, `gemini-3.5-live-translate-preview`) use
      * `setup.generationConfig.translationConfig` rather than conversational `systemInstruction` prompts.
      */
     fun isDedicatedTranslateModel(modelID: String): Boolean = "live-translate" in modelID.lowercase()
@@ -36,6 +36,8 @@ internal object GeminiLiveAdapter {
         val lower = modelID.lowercase()
         return isDedicatedTranslateModel(lower) ||
             "native-audio" in lower ||
+            "4-live" in lower ||
+            "4.0-live" in lower ||
             "3.8-live" in lower ||
             "3.1-flash-live" in lower
     }

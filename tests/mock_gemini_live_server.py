@@ -23,6 +23,8 @@ def requires_audio_modality(model):
     return (
         is_dedicated_translate_model(lower)
         or 'native-audio' in lower
+        or '4-live' in lower
+        or '4.0-live' in lower
         or '3.8-live' in lower
         or '3.1-flash-live' in lower
     )
