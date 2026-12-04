@@ -1,40 +1,30 @@
-import SwiftUI
 import AppKit
 import Combine
 import CoreText
 
-/// Subtitle style lives in UserDefaults: the SwiftUI view reads it through @AppStorage, the AppKit context menu writes it.
-enum SubtitleStyle {
-    static let fontSizeKey = "subtitle.fontSize"
-    static let opacityKey = "subtitle.opacity"
-    static let translationKey = "subtitle.showTranslation"
-    static let backgroundKey = "subtitle.background"
-    static let linesKey = "subtitle.maxLines"
-    static let anchorXKey = "subtitle.anchorX"
-    static let anchorYKey = "subtitle.anchorY"
-    static let defaultFontSize = 24.0
-    static let defaultOpacity = 0.7
-    static let defaultLines = 2
-    static let translationScale = 0.86
-}
+// MARK: - Native NSPanel
 
-/// Short-lived UI state shared by the window controller and the view.
-final class SubtitleStage: ObservableObject {
-    @Published var hint = false
-}
-
-private final class SubtitlePanel: NSPanel {
+private final class NativeSubtitlePanel: NSPanel {
     var onArrow: ((CGFloat, CGFloat) -> Void)?
-    var onKeyChange: ((Bool) -> Void)?
-    override var canBecomeKey: Bool { true }
+    var onEscape: (() -> Void)?
+
+    override var canBecomeKey: Bool { !ignoresMouseEvents }
     override var canBecomeMain: Bool { false }
-    /// Arrow keys move the subtitles whenever this panel is key, before any view can consume them.
+
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, let offset = Self.offset(for: event) { onArrow?(offset.dx, offset.dy); return }
+        if !ignoresMouseEvents, event.type == .keyDown {
+            if event.keyCode == 53 { // Escape
+                onEscape?()
+                return
+            }
+            if let offset = Self.offset(for: event) {
+                onArrow?(offset.dx, offset.dy)
+                return
+            }
+        }
         super.sendEvent(event)
     }
-    override func becomeKey() { super.becomeKey(); onKeyChange?(true) }
-    override func resignKey() { super.resignKey(); onKeyChange?(false) }
+
     private static func offset(for event: NSEvent) -> CGVector? {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags.contains(.command) || flags.contains(.control) { return nil }
@@ -49,283 +39,1583 @@ private final class SubtitlePanel: NSPanel {
     }
 }
 
-/// A borderless, transparent panel sized to its text and anchored at the bottom centre of the text block,
-/// so new lines grow upwards like video subtitles. Only the text (and an optional bar behind each line) is drawn.
-final class SubtitleWindowController: NSWindowController, NSWindowDelegate {
+// MARK: - Window Controller
+
+/// Pure AppKit floating subtitle overlay panel.
+/// Supports borderless dragging, 8-way edge/corner resizing, continuous background opacity,
+/// frosted vibrancy / dark tint / text-only styles, hover quick toolbar, and screen-share hiding.
+final class SubtitleWindowController: NSWindowController, NSWindowDelegate, NSPopoverDelegate {
     private let onClose: () -> Void
     private weak var model: AppModel?
-    private let stage = SubtitleStage()
-    /// Bottom centre of the subtitle block in screen coordinates.
-    private var anchor: NSPoint
-    private static let initialSize = NSSize(width: 360, height: 60)
-    private var contentSize = SubtitleWindowController.initialSize
-    private var placing = false
-    private var hintTimer: Timer?
-    private var languageObservation: AnyCancellable?
+    private let defaults: UserDefaults
+    private var prefs: SubtitlePreferences
+    private var clickThroughLocked = false
 
-    init(model: AppModel, onClose: @escaping () -> Void) {
+    private let canvasView: SubtitleCanvasView
+    private var popover: NSPopover?
+    private var styleController: SubtitleStylePopoverController?
+    private var cancellables = Set<AnyCancellable>()
+    private var screenObserver: NSObjectProtocol?
+    private var appSwitchObserver: NSObjectProtocol?
+    private var hintTimer: Timer?
+    private var saveDebounceTimer: Timer?
+    private var hasPendingSave = false
+    private var refreshScheduled = false
+    private var placing = false
+
+    init(model: AppModel, defaults: UserDefaults = .standard, onClose: @escaping () -> Void) {
         self.onClose = onClose
         self.model = model
-        let start = Self.savedAnchor() ?? Self.defaultAnchor()
-        anchor = start
-        let size = Self.initialSize
-        let frame = NSRect(x: start.x - size.width / 2, y: start.y, width: size.width, height: size.height)
-        let panel = SubtitlePanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        self.defaults = defaults
+        self.prefs = SubtitlePreferences.load(from: defaults)
+        self.prefs.autoShowOnSystemAudio = model.subtitleAutoShowOnSystemAudio
+
+        let initialFrame = Self.resolvedInitialFrame(saved: prefs.frame)
+        let panel = NativeSubtitlePanel(
+            contentRect: initialFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
         panel.title = InterfaceLanguageSettings.shared.string("声笺字幕")
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = false
+        panel.hasShadow = prefs.hasVisibleCardBackdrop
         panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = false
         panel.isReleasedWhenClosed = false
+        panel.sharingType = prefs.hideInScreenShare ? .none : .readOnly
+        panel.appearance = NSAppearance(named: .darkAqua)
+
+        let canvas = SubtitleCanvasView(frame: NSRect(origin: .zero, size: initialFrame.size))
+        self.canvasView = canvas
+        panel.contentView = canvas
+
         super.init(window: panel)
         panel.delegate = self
-        let hosting = NSHostingView(rootView: SubtitleView(model: model, stage: stage,
-            // Resize outside the SwiftUI update that reported the size.
-            onSize: { [weak self] size in DispatchQueue.main.async { self?.place(size) } },
-            menu: { [weak self] in self?.makeMenu() ?? NSMenu() }))
-        // The window follows the text through place(_:), not through Auto Layout constraints of the hosting view.
-        hosting.sizingOptions = []
-        panel.contentView = hosting
-        panel.onArrow = { [weak self] dx, dy in self?.nudge(dx: dx, dy: dy) }
-        panel.onKeyChange = { [weak self] key in
-            if key { self?.showHint(for: 3) } else { self?.hideHint() }
+
+        wireCanvasCallbacks()
+        wirePanelCallbacks(panel)
+        bindModel(model)
+        applyPreferences(save: .none)
+        refreshContent()
+
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.clampWindowToAvailableScreens(persist: true)
         }
-        languageObservation = InterfaceLanguageSettings.shared.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.window?.title = InterfaceLanguageSettings.shared.string("声笺字幕")
+
+        appSwitchObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self, let popover = self.popover, popover.isShown else { return }
+            let activated = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if activated?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                popover.performClose(nil)
             }
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    /// Becoming key shows the keyboard hint, so the arrow keys work right after entering subtitle mode.
-    func show() { place(contentSize); window?.makeKeyAndOrderFront(nil) }
-    func windowWillClose(_ notification: Notification) { hideHint(); onClose() }
-    func windowDidMove(_ notification: Notification) {
-        guard !placing, let frame = window?.frame else { return }
-        anchor = NSPoint(x: frame.midX, y: frame.minY); saveAnchor()
-    }
-
-    private func place(_ size: NSSize) {
-        guard let window, size.width >= 1, size.height >= 1 else { return }
-        contentSize = size
-        var frame = NSRect(x: (anchor.x - size.width / 2).rounded(), y: anchor.y.rounded(), width: size.width.rounded(.up), height: size.height.rounded(.up))
-        // Keep the text on the display that holds the anchor; a disconnected display falls back to the main one.
-        let point = anchor
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main
-        if let area = screen?.visibleFrame {
-            frame.origin.x = max(area.minX, min(frame.minX, area.maxX - frame.width))
-            frame.origin.y = max(area.minY, min(frame.minY, area.maxY - frame.height))
         }
-        guard frame != window.frame else { return }
-        placing = true
-        window.setFrame(frame, display: true)
-        placing = false
     }
-    private func nudge(dx: CGFloat, dy: CGFloat) {
-        anchor = NSPoint(x: anchor.x + dx, y: anchor.y + dy)
-        place(contentSize)
-        // Follow the clamped position so repeated presses at a screen edge do not build up an invisible offset.
-        if let frame = window?.frame { anchor = NSPoint(x: frame.midX, y: frame.minY) }
-        saveAnchor(); showHint(for: 2)
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
-    private func resetPosition() { anchor = Self.defaultAnchor(); place(contentSize); saveAnchor() }
-    private func showHint(for seconds: TimeInterval) {
-        stage.hint = true
+
+    deinit {
+        cleanupResources()
+    }
+
+    func show() {
+        clampWindowToAvailableScreens(persist: false)
+        refreshContent()
+        // Order front without activating the app so full-screen videos or meetings stay focused.
+        window?.orderFrontRegardless()
+        window?.invalidateShadow()
+    }
+
+    func setClickThroughLocked(_ locked: Bool) {
+        guard clickThroughLocked != locked else { return }
+        clickThroughLocked = locked
+        if locked {
+            popover?.performClose(nil)
+            if window?.isKeyWindow == true {
+                window?.resignKey()
+            }
+            window?.ignoresMouseEvents = true
+            canvasView.setLocked(true)
+            showTransientHint(InterfaceLanguageSettings.shared.string("锁定后可从顶部菜单栏一键解锁"), duration: 3.0)
+        } else {
+            window?.ignoresMouseEvents = false
+            canvasView.setLocked(false)
+            canvasView.syncHoverAndCursor()
+        }
+        styleController?.sync(prefs: prefs, clickThroughLocked: clickThroughLocked)
+    }
+
+    func syncAutoShowPreference(_ enabled: Bool) {
+        guard prefs.autoShowOnSystemAudio != enabled else { return }
+        prefs.autoShowOnSystemAudio = enabled
+        styleController?.sync(prefs: prefs, clickThroughLocked: clickThroughLocked)
+    }
+
+    // MARK: - NSWindowDelegate
+
+    func windowWillClose(_ notification: Notification) {
+        flushPendingSave()
+        cleanupResources()
+        popover?.performClose(nil)
+        popover = nil
+        styleController = nil
+        onClose()
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        // Ignore programmatic moves and 8-way edge resizes (committed on mouseUp).
+        guard !placing, !canvasView.isResizing, let frame = window?.frame else { return }
+        prefs.frame = frame
+        scheduleSavePreferences()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard !placing, let frame = window?.frame else { return }
+        prefs.frame = frame
+        canvasView.refreshLayout()
+        window?.invalidateShadow()
+    }
+
+    // MARK: - NSPopoverDelegate
+
+    func popoverDidClose(_ notification: Notification) {
+        flushPendingSave()
+        popover = nil
+        styleController = nil
+        canvasView.setPopoverOpen(false)
+    }
+
+    // MARK: - Wiring & Persistence
+
+    private enum SaveMode {
+        case none
+        case debounced
+        case immediate
+    }
+
+    private func cleanupResources() {
+        cancellables.removeAll()
         hintTimer?.invalidate()
-        hintTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in self?.stage.hint = false }
-    }
-    private func hideHint() { hintTimer?.invalidate(); hintTimer = nil; stage.hint = false }
-
-    private static func defaultAnchor() -> NSPoint {
-        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        return NSPoint(x: visible.midX, y: visible.minY + 70)
-    }
-    private static func savedAnchor() -> NSPoint? {
-        let defaults = UserDefaults.standard
-        guard let x = defaults.object(forKey: SubtitleStyle.anchorXKey) as? Double, let y = defaults.object(forKey: SubtitleStyle.anchorYKey) as? Double else { return nil }
-        let point = NSPoint(x: x, y: y)
-        // A disconnected display must not leave the subtitles unreachable.
-        let reachable = NSScreen.screens.contains { $0.visibleFrame.insetBy(dx: -1, dy: -1).contains(point) }
-        return reachable ? point : nil
-    }
-    private func saveAnchor() {
-        UserDefaults.standard.set(Double(anchor.x), forKey: SubtitleStyle.anchorXKey)
-        UserDefaults.standard.set(Double(anchor.y), forKey: SubtitleStyle.anchorYKey)
+        hintTimer = nil
+        saveDebounceTimer?.invalidate()
+        saveDebounceTimer = nil
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
+        if let appSwitchObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appSwitchObserver)
+            self.appSwitchObserver = nil
+        }
     }
 
-    private func makeMenu() -> NSMenu {
-        let language = InterfaceLanguageSettings.shared
-        let defaults = UserDefaults.standard
-        let fontSize = defaults.object(forKey: SubtitleStyle.fontSizeKey) as? Double ?? SubtitleStyle.defaultFontSize
-        let opacity = defaults.object(forKey: SubtitleStyle.opacityKey) as? Double ?? SubtitleStyle.defaultOpacity
-        let lines = defaults.object(forKey: SubtitleStyle.linesKey) as? Int ?? SubtitleStyle.defaultLines
-        let bars = (defaults.string(forKey: SubtitleStyle.backgroundKey) ?? "box") == "box"
-        let translation = defaults.object(forKey: SubtitleStyle.translationKey) as? Bool ?? true
-        let menu = NSMenu(); menu.autoenablesItems = false
-        menu.addItem(Self.submenu(language.string("字号"), [18, 20, 24, 28, 32, 36, 40].map { size in
-            SubtitleMenuItem("\(size)", checked: Int(fontSize.rounded()) == size) { defaults.set(Double(size), forKey: SubtitleStyle.fontSizeKey) }
+    private func scheduleSavePreferences() {
+        hasPendingSave = true
+        saveDebounceTimer?.invalidate()
+        saveDebounceTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in
+            self?.flushPendingSave()
+        }
+    }
+
+    private func flushPendingSave() {
+        saveDebounceTimer?.invalidate()
+        saveDebounceTimer = nil
+        guard hasPendingSave else { return }
+        hasPendingSave = false
+        prefs.save(to: defaults)
+    }
+
+    private func wirePanelCallbacks(_ panel: NativeSubtitlePanel) {
+        panel.onArrow = { [weak self] dx, dy in
+            self?.nudge(dx: dx, dy: dy)
+        }
+        panel.onEscape = { [weak self] in
+            self?.popover?.performClose(nil)
+        }
+    }
+
+    private func wireCanvasCallbacks() {
+        canvasView.onCycleDisplayMode = { [weak self] in
+            guard let self else { return }
+            self.prefs.displayMode = self.prefs.displayMode.next()
+            self.applyPreferences(save: .immediate)
+            self.refreshContent()
+        }
+        canvasView.onToggleStylePopover = { [weak self] anchorButton in
+            self?.toggleStylePopover(relativeTo: anchorButton)
+        }
+        canvasView.onToggleLock = { [weak self] in
+            guard let self else { return }
+            self.model?.setSubtitleClickThroughLocked(!self.clickThroughLocked)
+        }
+        canvasView.onStopRecording = { [weak self] in
+            self?.model?.stop()
+        }
+        canvasView.onOpenMainWindow = { [weak self] in
+            self?.model?.openMainWindow()
+        }
+        canvasView.onCloseRequested = { [weak self] in
+            self?.model?.setSubtitleMode(false)
+        }
+        canvasView.onFrameCommitted = { [weak self] frame in
+            guard let self else { return }
+            self.prefs.frame = frame
+            self.hasPendingSave = true
+            self.flushPendingSave()
+            self.window?.invalidateShadow()
+        }
+        canvasView.menuProvider = { [weak self] in
+            self?.makeContextMenu() ?? NSMenu()
+        }
+    }
+
+    private func bindModel(_ model: AppModel) {
+        // Subscribe only to transcript & session state — never to high-frequency `model.level`.
+        // Coalesce synchronous multi-property updates (e.g. `finalText` + `translationTick`) onto one refresh.
+        let trigger: () -> Void = { [weak self] in
+            self?.scheduleContentRefresh()
+        }
+
+        model.$finalText
+            .sink { _ in trigger() }
+            .store(in: &cancellables)
+
+        model.$partial
+            .sink { _ in trigger() }
+            .store(in: &cancellables)
+
+        model.$translationTick
+            .sink { _ in trigger() }
+            .store(in: &cancellables)
+
+        model.$state
+            .sink { _ in trigger() }
+            .store(in: &cancellables)
+
+        model.$audioSource
+            .sink { _ in trigger() }
+            .store(in: &cancellables)
+
+        model.$subtitleAutoShowOnSystemAudio
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in self?.syncAutoShowPreference(enabled) }
+            .store(in: &cancellables)
+
+        InterfaceLanguageSettings.shared.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshLocalization() }
+            .store(in: &cancellables)
+    }
+
+    private func scheduleContentRefresh() {
+        let scheduleOnMain = { [weak self] in
+            guard let self, !self.refreshScheduled else { return }
+            self.refreshScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.refreshScheduled = false
+                self.refreshContent()
+            }
+        }
+        if Thread.isMainThread {
+            scheduleOnMain()
+        } else {
+            DispatchQueue.main.async(execute: scheduleOnMain)
+        }
+    }
+
+    private func refreshLocalization() {
+        let lang = InterfaceLanguageSettings.shared
+        window?.title = lang.string("声笺字幕")
+        canvasView.refreshLocalization()
+        styleController?.refreshLocalization()
+        refreshContent()
+    }
+
+    private func applyPreferences(save: SaveMode) {
+        switch save {
+        case .none: break
+        case .debounced: scheduleSavePreferences()
+        case .immediate:
+            hasPendingSave = true
+            flushPendingSave()
+        }
+        window?.hasShadow = prefs.hasVisibleCardBackdrop
+        window?.sharingType = prefs.hideInScreenShare ? .none : .readOnly
+        canvasView.applyPreferences(prefs)
+        window?.invalidateShadow()
+        styleController?.sync(prefs: prefs, clickThroughLocked: clickThroughLocked)
+    }
+
+    private func refreshContent() {
+        guard let model else { return }
+        let lang = InterfaceLanguageSettings.shared
+
+        // O(1) lazy reverse scan: computes `.translation` only for the last ~2 meaningful rows.
+        let snapshot = SubtitleContentBuilder.build(
+            count: model.finalText.count,
+            rowAt: { index in
+                let row = model.finalText[index]
+                return SubtitleRowInput(text: row.text, translation: row.translation, isBreak: row.isBreak)
+            },
+            partial: model.partial,
+            displayMode: prefs.displayMode
+        )
+
+        let placeholderKey: String
+        if model.recording {
+            placeholderKey = prefs.displayMode == .translationOnly ? "正在等待译文…" : "正在聆听…"
+        } else {
+            placeholderKey = "开始转写后，字幕将显示在这里"
+        }
+
+        let statusColor = Self.statusColor(for: model.state, recording: model.recording)
+        let statusLabel: String
+        if model.recording {
+            let sourceName = lang.string(model.audioSourceTitle)
+            statusLabel = "\(lang.string(model.statusTitle)) · \(sourceName)"
+        } else {
+            statusLabel = lang.string(model.statusTitle)
+        }
+
+        canvasView.updateContent(
+            snapshot: snapshot,
+            placeholder: lang.string(placeholderKey),
+            statusText: statusLabel,
+            statusColor: statusColor,
+            canStop: model.canStop
+        )
+    }
+
+    // MARK: - Positioning & Geometry
+
+    private static func resolvedInitialFrame(saved: CGRect?) -> NSRect {
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        let fallback = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        if let saved {
+            return SubtitleFrameGeometry.clamp(saved, to: screens, fallback: fallback)
+        }
+        return SubtitleFrameGeometry.defaultFrame(in: fallback)
+    }
+
+    private func clampWindowToAvailableScreens(persist: Bool) {
+        guard let window else { return }
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        let fallback = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let clamped = SubtitleFrameGeometry.clamp(window.frame, to: screens, fallback: fallback)
+        guard clamped != window.frame else { return }
+        placing = true
+        window.setFrame(clamped, display: true)
+        placing = false
+        window.invalidateShadow()
+        if persist {
+            prefs.frame = clamped
+            hasPendingSave = true
+            flushPendingSave()
+        }
+    }
+
+    private func nudge(dx: CGFloat, dy: CGFloat) {
+        guard !clickThroughLocked, let window else { return }
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        let fallback = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let moved = window.frame.offsetBy(dx: dx, dy: dy)
+        let clamped = SubtitleFrameGeometry.clamp(moved, to: screens, fallback: fallback)
+        placing = true
+        window.setFrame(clamped, display: true)
+        placing = false
+        prefs.frame = clamped
+        scheduleSavePreferences()
+        showTransientHint(InterfaceLanguageSettings.shared.string("方向键移动 · ⇧ 加速 · ⌥ 微调 · 拖拽边缘缩放"))
+    }
+
+    private func resetFrameToDefault() {
+        guard let window else { return }
+        let targetScreen = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = SubtitleFrameGeometry.defaultFrame(in: targetScreen)
+        placing = true
+        window.setFrame(frame, display: true, animate: true)
+        placing = false
+        prefs.frame = frame
+        hasPendingSave = true
+        flushPendingSave()
+        window.invalidateShadow()
+    }
+
+    private func showTransientHint(_ text: String, duration: TimeInterval = 2.4) {
+        canvasView.showHint(text)
+        hintTimer?.invalidate()
+        hintTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
+            self?.canvasView.hideHint()
+        }
+    }
+
+    // MARK: - Style Popover
+
+    private func toggleStylePopover(relativeTo anchor: NSView) {
+        if let popover, popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        let controller = SubtitleStylePopoverController(prefs: prefs, clickThroughLocked: clickThroughLocked)
+        controller.onChangeDisplayMode = { [weak self] mode in
+            guard let self else { return }
+            self.prefs.displayMode = mode
+            self.applyPreferences(save: .immediate)
+            self.refreshContent()
+        }
+        controller.onChangeBackdropStyle = { [weak self] style in
+            guard let self else { return }
+            self.prefs.backdropStyle = style
+            if style != .textOnly && self.prefs.backgroundOpacity <= 0.05 {
+                self.prefs.backgroundOpacity = SubtitleStyle.defaultOpacity
+            }
+            self.applyPreferences(save: .immediate)
+        }
+        controller.onChangeOpacity = { [weak self] opacity in
+            guard let self else { return }
+            self.prefs.backgroundOpacity = SubtitlePreferences.clampOpacity(opacity)
+            if self.prefs.backdropStyle == .textOnly && self.prefs.backgroundOpacity > 0.02 {
+                self.prefs.backdropStyle = .frosted
+            }
+            self.applyPreferences(save: .debounced)
+        }
+        controller.onChangeFontSize = { [weak self] size in
+            guard let self else { return }
+            self.prefs.fontSize = SubtitlePreferences.clampFontSize(size)
+            self.applyPreferences(save: .debounced)
+        }
+        controller.onToggleAutoShowSystem = { [weak self] enabled in
+            guard let self else { return }
+            self.prefs.autoShowOnSystemAudio = enabled
+            self.model?.setSubtitleAutoShowOnSystemAudio(enabled)
+            self.applyPreferences(save: .immediate)
+        }
+        controller.onToggleHideInScreenShare = { [weak self] hidden in
+            guard let self else { return }
+            self.prefs.hideInScreenShare = hidden
+            self.applyPreferences(save: .immediate)
+        }
+        controller.onToggleClickThrough = { [weak self] locked in
+            self?.model?.setSubtitleClickThroughLocked(locked)
+        }
+        controller.onResetFrame = { [weak self] in
+            self?.resetFrameToDefault()
+        }
+
+        let pop = NSPopover()
+        pop.contentViewController = controller
+        pop.behavior = .transient
+        pop.animates = true
+        pop.appearance = NSAppearance(named: .darkAqua)
+        pop.delegate = self
+
+        self.styleController = controller
+        self.popover = pop
+        canvasView.setPopoverOpen(true)
+        pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    }
+
+    // MARK: - Context Menu
+
+    private func makeContextMenu() -> NSMenu {
+        let lang = InterfaceLanguageSettings.shared
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        menu.addItem(Self.submenu(lang.string("显示内容"), SubtitleDisplayMode.allCases.map { mode in
+            SubtitleMenuItem(lang.string(mode.titleKey), checked: prefs.displayMode == mode) { [weak self] in
+                guard let self else { return }
+                self.prefs.displayMode = mode
+                self.applyPreferences(save: .immediate)
+                self.refreshContent()
+            }
         }))
-        menu.addItem(Self.submenu(language.string("最多显示行数"), [1, 2, 3].map { count in
-            SubtitleMenuItem(String(format: language.string("%lld 行"), count), checked: lines == count) { defaults.set(count, forKey: SubtitleStyle.linesKey) }
+
+        menu.addItem(Self.submenu(lang.string("背景风格"), SubtitleBackdropStyle.allCases.map { style in
+            SubtitleMenuItem(lang.string(style.titleKey), checked: prefs.backdropStyle == style) { [weak self] in
+                guard let self else { return }
+                self.prefs.backdropStyle = style
+                if style != .textOnly && self.prefs.backgroundOpacity <= 0.05 {
+                    self.prefs.backgroundOpacity = SubtitleStyle.defaultOpacity
+                }
+                self.applyPreferences(save: .immediate)
+            }
         }))
-        menu.addItem(Self.submenu(language.string("背景"), [
-            SubtitleMenuItem(language.string("每行半透明底色"), checked: bars) { defaults.set("box", forKey: SubtitleStyle.backgroundKey) },
-            SubtitleMenuItem(language.string("仅文字（带阴影）"), checked: !bars) { defaults.set("text", forKey: SubtitleStyle.backgroundKey) }
-        ]))
-        let opacityMenu = Self.submenu(language.string("底色不透明度"), [0.3, 0.5, 0.7, 0.9].map { value in
-            SubtitleMenuItem("\(Int(value * 100))%", checked: abs(opacity - value) < 0.05) { defaults.set(value, forKey: SubtitleStyle.opacityKey) }
-        })
-        opacityMenu.isEnabled = bars
-        menu.addItem(opacityMenu)
-        menu.addItem(SubtitleMenuItem(language.string("显示译文"), checked: translation) { defaults.set(!translation, forKey: SubtitleStyle.translationKey) })
+
+        menu.addItem(Self.submenu(lang.string("背景不透明度"), [0.0, 0.25, 0.5, 0.75, 0.9, 1.0].map { value in
+            SubtitleMenuItem("\(Int((value * 100).rounded()))%", checked: abs(prefs.backgroundOpacity - value) < 0.06) { [weak self] in
+                guard let self else { return }
+                self.prefs.backgroundOpacity = value
+                if self.prefs.backdropStyle == .textOnly && value > 0.02 {
+                    self.prefs.backdropStyle = .frosted
+                }
+                self.applyPreferences(save: .immediate)
+            }
+        }))
+
+        menu.addItem(Self.submenu(lang.string("字号"), [16, 18, 20, 22, 24, 28, 32, 36, 42].map { size in
+            SubtitleMenuItem("\(size) pt", checked: Int(prefs.fontSize.rounded()) == size) { [weak self] in
+                guard let self else { return }
+                self.prefs.fontSize = Double(size)
+                self.applyPreferences(save: .immediate)
+            }
+        }))
+
         menu.addItem(.separator())
-        menu.addItem(SubtitleMenuItem(language.string("回到默认位置")) { [weak self] in self?.resetPosition() })
-        menu.addItem(SubtitleMenuItem(language.string("关闭字幕")) { [weak self] in self?.model?.setSubtitleMode(false) })
+
+        menu.addItem(SubtitleMenuItem(
+            lang.string("系统声音录制时自动打开"),
+            checked: prefs.autoShowOnSystemAudio
+        ) { [weak self] in
+            guard let self else { return }
+            let next = !self.prefs.autoShowOnSystemAudio
+            self.prefs.autoShowOnSystemAudio = next
+            self.model?.setSubtitleAutoShowOnSystemAudio(next)
+            self.applyPreferences(save: .immediate)
+        })
+
+        menu.addItem(SubtitleMenuItem(
+            lang.string("屏幕共享时隐藏字幕"),
+            checked: prefs.hideInScreenShare
+        ) { [weak self] in
+            guard let self else { return }
+            self.prefs.hideInScreenShare.toggle()
+            self.applyPreferences(save: .immediate)
+        })
+
+        menu.addItem(SubtitleMenuItem(
+            lang.string("锁定位置（鼠标穿透）"),
+            checked: clickThroughLocked
+        ) { [weak self] in
+            guard let self else { return }
+            self.model?.setSubtitleClickThroughLocked(!self.clickThroughLocked)
+        })
+
+        menu.addItem(.separator())
+        menu.addItem(SubtitleMenuItem(lang.string("回到默认位置与大小")) { [weak self] in
+            self?.resetFrameToDefault()
+        })
+        menu.addItem(SubtitleMenuItem(lang.string("关闭字幕")) { [weak self] in
+            self?.model?.setSubtitleMode(false)
+        })
         return menu
     }
+
     private static func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        let submenu = NSMenu(); submenu.autoenablesItems = false
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
         for child in items { submenu.addItem(child) }
         item.submenu = submenu
         return item
+    }
+
+    private static func statusColor(for state: String, recording: Bool) -> NSColor {
+        switch state {
+        case "error": return NSColor(srgbRed: 1.0, green: 0.70, blue: 0.71, alpha: 1)
+        case "connecting", "reconnecting", "loading", "warming", "finalizing":
+            return NSColor(srgbRed: 0.65, green: 0.82, blue: 0.97, alpha: 1)
+        default:
+            return recording
+                ? NSColor(srgbRed: 1.0, green: 0.66, blue: 0.71, alpha: 1)
+                : NSColor(srgbRed: 0.57, green: 0.84, blue: 0.76, alpha: 1)
+        }
     }
 }
 
 private final class SubtitleMenuItem: NSMenuItem {
     private var handler: (() -> Void)?
+
     convenience init(_ title: String, checked: Bool = false, handler: @escaping () -> Void) {
         self.init(title: title, action: #selector(run), keyEquivalent: "")
         self.handler = handler
         target = self
         state = checked ? .on : .off
     }
+
     @objc private func run() { handler?() }
 }
 
-/// Covers the subtitle text: dragging moves the panel, right-click opens the style menu.
-private struct SubtitleDragArea: NSViewRepresentable {
-    let menu: () -> NSMenu
-    final class DragView: NSView {
-        var provider: (() -> NSMenu)?
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func mouseDown(with event: NSEvent) { window?.makeKey(); window?.performDrag(with: event) }
-        override func menu(for event: NSEvent) -> NSMenu? { provider?() }
-    }
-    func makeNSView(context: Context) -> DragView { let view = DragView(); view.provider = menu; return view }
-    func updateNSView(_ nsView: DragView, context: Context) { nsView.provider = menu }
-}
+// MARK: - Hit-Test-Safe Hover Header Bar
 
-private struct SubtitleSizeKey: PreferenceKey {
-    static let defaultValue = CGSize.zero
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }
-}
-
-/// Wraps text the way CoreText (and so SwiftUI's system font) breaks it, keeping the newest lines like live captions.
-enum SubtitleLayout {
-    private struct Key: Hashable { let text: String; let size: Double; let width: CGFloat; let lines: Int }
-    private static var cache: [Key: [String]] = [:]
-
-    static func lineWidth(fontSize: Double) -> CGFloat {
-        let screen = NSScreen.main?.visibleFrame.width ?? 1440
-        return max(240, min(screen - 120, CGFloat(fontSize) * 34))
-    }
-    static func tail(of raw: String, fontSize: Double, width: CGFloat, lines limit: Int) -> [String] {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, limit > 0 else { return [] }
-        // The view re-renders on every audio level update; wrap each distinct text once.
-        let key = Key(text: text, size: fontSize, width: width, lines: limit)
-        if let cached = cache[key] { return cached }
-        let font = NSFont.systemFont(ofSize: CGFloat(fontSize), weight: .medium)
-        let attributed = NSAttributedString(string: text, attributes: [.font: font])
-        let setter = CTFramesetterCreateWithAttributedString(attributed as CFAttributedString)
-        let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: 1_000_000), transform: nil)
-        let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: 0), path, nil)
-        let source = text as NSString
-        let lines = (CTFrameGetLines(frame) as? [CTLine] ?? []).map { line -> String in
-            let range = CTLineGetStringRange(line)
-            return source.substring(with: NSRange(location: range.location, length: range.length)).trimmingCharacters(in: .whitespacesAndNewlines)
-        }.filter { !$0.isEmpty }
-        let result = lines.isEmpty ? [text] : Array(lines.suffix(limit))
-        if cache.count > 16 { cache.removeAll() }
-        cache[key] = result
-        return result
-    }
-    /// Latin text needs a space between the finished sentence and the one being recognised; CJK does not.
-    static func join(_ finished: String, _ partial: String) -> String {
-        guard let last = finished.unicodeScalars.last, let first = partial.unicodeScalars.first else { return finished + partial }
-        func latin(_ scalar: Unicode.Scalar) -> Bool { scalar.isASCII && !CharacterSet.whitespacesAndNewlines.contains(scalar) }
-        return latin(last) && latin(first) ? finished + " " + partial : finished + partial
+private final class SubtitleHeaderBarView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue >= 0.05 else { return nil }
+        return super.hitTest(point)
     }
 }
 
-struct SubtitleView: View {
-    @ObservedObject private var interface = InterfaceLanguageSettings.shared
-    @ObservedObject var model: AppModel
-    @ObservedObject var stage: SubtitleStage
-    let onSize: (CGSize) -> Void
-    let menu: () -> NSMenu
-    @AppStorage(SubtitleStyle.fontSizeKey) private var fontSize = SubtitleStyle.defaultFontSize
-    @AppStorage(SubtitleStyle.opacityKey) private var opacity = SubtitleStyle.defaultOpacity
-    @AppStorage(SubtitleStyle.translationKey) private var showTranslation = true
-    @AppStorage(SubtitleStyle.backgroundKey) private var background = "box"
-    @AppStorage(SubtitleStyle.linesKey) private var maxLines = SubtitleStyle.defaultLines
+// MARK: - Root Native Canvas View
 
-    /// The newest finished sentence followed by the one being recognised, so captions roll forward without jumps.
-    private var sourceText: String {
-        let finished = model.finalText.last?.text ?? ""
-        if model.partial.isEmpty { return finished }
-        return finished.isEmpty ? model.partial : SubtitleLayout.join(finished, model.partial)
+private final class SubtitleCanvasView: NSView {
+    var onCycleDisplayMode: (() -> Void)?
+    var onToggleStylePopover: ((NSView) -> Void)?
+    var onToggleLock: (() -> Void)?
+    var onStopRecording: (() -> Void)?
+    var onOpenMainWindow: (() -> Void)?
+    var onCloseRequested: (() -> Void)?
+    var onFrameCommitted: ((NSRect) -> Void)?
+    var menuProvider: (() -> NSMenu)?
+
+    var isResizing: Bool { !activeResizeEdge.isEmpty }
+
+    private var prefs = SubtitlePreferences()
+    private var isHovered = false
+    private var isPopoverOpen = false
+    private var isLocked = false
+    private var activeResizeEdge: SubtitleResizeEdge = []
+    private var dragStartScreenPoint = NSPoint.zero
+    private var dragStartFrame = NSRect.zero
+    private var dragStartVisibleFrame: NSRect?
+    private var trackingArea: NSTrackingArea?
+    private var chromeAnimationGeneration = 0
+    private var visualAnimationGeneration = 0
+    private var hintAnimationGeneration = 0
+
+    private let cornerRadius: CGFloat = 14
+    private let visualEffectView = NSVisualEffectView()
+    private let tintView = NSView()
+    private let borderView = NSView()
+    private let textCanvas = SubtitleTextCanvas()
+    private let headerBar = SubtitleHeaderBarView()
+    private let statusDot = NSView()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let modeButton = NSButton()
+    private let styleButton = NSButton()
+    private let lockButton = NSButton()
+    private let stopButton = NSButton()
+    private let mainWindowButton = NSButton()
+    private let closeButton = NSButton()
+    private let hintPill = NSTextField(labelWithString: "")
+    private let resizeGrip = SubtitleResizeGripView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        setupSubviews()
     }
 
-    var body: some View {
-        let width = SubtitleLayout.lineWidth(fontSize: fontSize)
-        let translationSize = fontSize * SubtitleStyle.translationScale
-        let source = SubtitleLayout.tail(of: sourceText, fontSize: fontSize, width: width, lines: maxLines)
-        let translation = showTranslation ? SubtitleLayout.tail(of: model.finalText.last?.translation ?? "", fontSize: translationSize, width: width, lines: maxLines) : []
-        VStack(spacing: 4) {
-            if stage.hint {
-                Text("方向键移动 · ⇧ 加速 · ⌥ 微调 · 右键调整样式")
-                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.9))
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(.black.opacity(0.6), in: Capsule())
-                    .padding(.bottom, 2)
-            }
-            if source.isEmpty && translation.isEmpty {
-                line(interface.string(model.recording ? "正在聆听…" : "开始转写后，字幕将显示在这里"), size: fontSize * 0.75, color: .white.opacity(0.75))
-            }
-            ForEach(Array(source.enumerated()), id: \.offset) { line($0.element, size: fontSize, color: .white) }
-            ForEach(Array(translation.enumerated()), id: \.offset) { line($0.element, size: translationSize, color: DesignTokens.primary) }
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        menuProvider?()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
         }
-        .padding(8)
-        // Nearly invisible fill: keeps the gaps between lines draggable instead of clicking through.
-        .background(Color.black.opacity(0.01))
-        .overlay {
-            if stage.hint { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [5, 4])) }
-        }
-        .overlay(SubtitleDragArea(menu: menu))
-        .fixedSize()
-        .background(GeometryReader { proxy in Color.clear.preference(key: SubtitleSizeKey.self, value: proxy.size) })
-        .onPreferenceChange(SubtitleSizeKey.self) { onSize($0) }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .preferredColorScheme(.dark)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("声笺字幕")
-        .environment(\.locale, interface.locale)
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
     }
 
-    /// One caption line: YouTube-style bar behind the text, or text alone with a shadow for contrast.
-    private func line(_ text: String, size: Double, color: Color) -> some View {
-        let bars = background == "box"
-        return Text(text)
-            .font(.system(size: size, weight: .medium)).foregroundStyle(color)
-            .lineLimit(1).fixedSize()
-            .padding(.horizontal, size * 0.35).padding(.vertical, size * 0.06)
-            .background { if bars { RoundedRectangle(cornerRadius: 4).fill(Color.black.opacity(opacity)) } }
-            .shadow(color: bars ? .clear : .black.opacity(0.95), radius: 1.5)
-            .shadow(color: bars ? .clear : .black.opacity(0.75), radius: 4)
+    override func layout() {
+        super.layout()
+        let full = bounds
+        visualEffectView.frame = full
+        tintView.frame = full
+        borderView.frame = full
+
+        // Keep header controls clear of the 14 pt corner resize zones and 8 pt top edge.
+        let headerHeight: CGFloat = 28
+        let horizontalInset: CGFloat = 15
+        let topInset: CGFloat = 10
+        headerBar.frame = NSRect(
+            x: horizontalInset,
+            y: full.height - headerHeight - topInset,
+            width: max(0, full.width - horizontalInset * 2),
+            height: headerHeight
+        )
+        layoutHeaderBar()
+
+        let bottomPadding: CGFloat = 12
+        let topTextPadding = SubtitleFrameGeometry.topTextPadding(forPanelHeight: full.height)
+        textCanvas.frame = NSRect(
+            x: 16,
+            y: bottomPadding,
+            width: max(40, full.width - 32),
+            height: max(24, full.height - topTextPadding - bottomPadding)
+        )
+        textCanvas.needsDisplay = true
+
+        resizeGrip.frame = NSRect(x: full.width - 18, y: 4, width: 14, height: 14)
+
+        if !hintPill.isHidden {
+            hintPill.sizeToFit()
+            let pillWidth = min(full.width - 28, hintPill.frame.width + 18)
+            let pillHeight: CGFloat = 22
+            hintPill.frame = NSRect(
+                x: ((full.width - pillWidth) / 2).rounded(),
+                y: 8,
+                width: pillWidth,
+                height: pillHeight
+            )
+        }
+    }
+
+    func refreshLayout() {
+        needsLayout = true
+        textCanvas.needsDisplay = true
+    }
+
+    func applyPreferences(_ prefs: SubtitlePreferences) {
+        self.prefs = prefs
+        let lang = InterfaceLanguageSettings.shared
+        modeButton.title = lang.string(prefs.displayMode.titleKey)
+        textCanvas.applyStyle(fontSize: prefs.fontSize, useTextShadow: !prefs.hasVisibleCardBackdrop || prefs.backgroundOpacity < 0.45)
+        updateVisualAppearance(animated: false)
+        needsLayout = true
+    }
+
+    func refreshLocalization() {
+        let lang = InterfaceLanguageSettings.shared
+        modeButton.title = lang.string(prefs.displayMode.titleKey)
+        modeButton.toolTip = lang.string("切换显示内容（双语 / 仅译文 / 仅原文）")
+        styleButton.toolTip = lang.string("字幕样式与透明度设置")
+        lockButton.toolTip = lang.string("锁定位置（鼠标穿透）")
+        stopButton.toolTip = lang.string("停止转写")
+        mainWindowButton.toolTip = lang.string("显示主窗口")
+        closeButton.toolTip = lang.string("关闭字幕")
+        needsLayout = true
+    }
+
+    func updateContent(
+        snapshot: SubtitleContentSnapshot,
+        placeholder: String,
+        statusText: String,
+        statusColor: NSColor,
+        canStop: Bool
+    ) {
+        statusDot.layer?.backgroundColor = statusColor.cgColor
+        statusLabel.stringValue = statusText
+        stopButton.isHidden = !canStop
+        textCanvas.update(snapshot: snapshot, placeholder: placeholder)
+        layoutHeaderBar()
+    }
+
+    func setPopoverOpen(_ open: Bool) {
+        isPopoverOpen = open
+        if open {
+            updateHoverChrome(animated: true)
+        } else {
+            syncHoverAndCursor()
+        }
+    }
+
+    func setLocked(_ locked: Bool) {
+        isLocked = locked
+        if locked {
+            isHovered = false
+            isPopoverOpen = false
+            NSCursor.arrow.set()
+        }
+        updateHoverChrome(animated: true)
+    }
+
+    func showHint(_ text: String) {
+        hintAnimationGeneration += 1
+        hintPill.stringValue = text
+        hintPill.isHidden = false
+        hintPill.alphaValue = 1
+        needsLayout = true
+    }
+
+    func hideHint() {
+        let gen = hintAnimationGeneration
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.2
+            hintPill.animator().alphaValue = 0
+        } completionHandler: { [weak self] in
+            guard let self, self.hintAnimationGeneration == gen else { return }
+            self.hintPill.isHidden = true
+        }
+    }
+
+    /// Re-evaluates pointer containment, hover chrome, and cursor from the authoritative screen cursor position.
+    func syncHoverAndCursor() {
+        guard !isLocked, let window else {
+            isHovered = false
+            NSCursor.arrow.set()
+            updateHoverChrome(animated: true)
+            return
+        }
+        let windowPoint = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let localPoint = convert(windowPoint, from: nil)
+        let inside = bounds.contains(localPoint)
+        isHovered = inside
+        updateHoverChrome(animated: true)
+        updateCursor(at: localPoint)
+    }
+
+    // MARK: - Mouse Hover, Drag, and 8-Way Resize
+
+    override func mouseEntered(with event: NSEvent) {
+        guard !isLocked else { return }
+        isHovered = true
+        updateHoverChrome(animated: true)
+        updateCursor(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        if activeResizeEdge.isEmpty {
+            NSCursor.arrow.set()
+            updateHoverChrome(animated: true)
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard !isLocked, activeResizeEdge.isEmpty else { return }
+        updateCursor(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard !isLocked, let window else { return }
+        if event.modifierFlags.contains(.control) {
+            if let menu = menu(for: event) {
+                NSMenu.popUpContextMenu(menu, with: event, for: self)
+            }
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        let edge = SubtitleFrameGeometry.hitTestEdge(point: point, in: bounds)
+        if !edge.isEmpty {
+            activeResizeEdge = edge
+            dragStartScreenPoint = NSEvent.mouseLocation
+            dragStartFrame = window.frame
+            // Lock starting display visibleFrame so crossing monitors during edge drag never jumps.
+            dragStartVisibleFrame = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+            updateVisualAppearance(animated: false)
+            return
+        }
+        window.performDrag(with: event)
+        // `performDrag` runs a modal tracking loop; commit final frame and resync hover/cursor upon return.
+        onFrameCommitted?(window.frame)
+        syncHoverAndCursor()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !activeResizeEdge.isEmpty, let window else { return }
+        let current = NSEvent.mouseLocation
+        let delta = CGVector(
+            dx: current.x - dragStartScreenPoint.x,
+            dy: current.y - dragStartScreenPoint.y
+        )
+        let nextFrame = SubtitleFrameGeometry.resizedFrame(
+            from: dragStartFrame,
+            edge: activeResizeEdge,
+            delta: delta,
+            visibleFrame: dragStartVisibleFrame
+        )
+        window.setFrame(nextFrame, display: true)
+        textCanvas.needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard !activeResizeEdge.isEmpty, let window else { return }
+        activeResizeEdge = []
+        dragStartVisibleFrame = nil
+        onFrameCommitted?(window.frame)
+        syncHoverAndCursor()
+    }
+
+    private func hitsVisibleHeaderControl(at point: NSPoint) -> Bool {
+        guard !headerBar.isHidden, headerBar.alphaValue >= 0.05 else { return false }
+        let headerPoint = headerBar.convert(point, from: self)
+        guard let hit = headerBar.hitTest(headerPoint) else { return false }
+        return hit is NSControl
+    }
+
+    private func updateCursor(at point: NSPoint) {
+        guard !isLocked, bounds.contains(point) else {
+            NSCursor.arrow.set()
+            return
+        }
+        // Check visible header controls FIRST so cursor matches click action with zero mismatch.
+        if hitsVisibleHeaderControl(at: point) {
+            NSCursor.arrow.set()
+            return
+        }
+        let edge = SubtitleFrameGeometry.hitTestEdge(point: point, in: bounds)
+        if !edge.isEmpty {
+            Self.cursor(for: edge).set()
+            return
+        }
+        NSCursor.openHand.set()
+    }
+
+    private static func cursor(for edge: SubtitleResizeEdge) -> NSCursor {
+        if #available(macOS 15.0, *) {
+            switch edge {
+            case [.left, .top]: return .frameResize(position: .topLeft, directions: .all)
+            case [.right, .top]: return .frameResize(position: .topRight, directions: .all)
+            case [.left, .bottom]: return .frameResize(position: .bottomLeft, directions: .all)
+            case [.right, .bottom]: return .frameResize(position: .bottomRight, directions: .all)
+            case .left: return .frameResize(position: .left, directions: .all)
+            case .right: return .frameResize(position: .right, directions: .all)
+            case .top: return .frameResize(position: .top, directions: .all)
+            case .bottom: return .frameResize(position: .bottom, directions: .all)
+            default: return .arrow
+            }
+        }
+        if edge == .left || edge == .right { return .resizeLeftRight }
+        if edge == .top || edge == .bottom { return .resizeUpDown }
+        return .crosshair
+    }
+
+    // MARK: - Subviews & Styling
+
+    private func setupSubviews() {
+        visualEffectView.material = .hudWindow
+        visualEffectView.blendingMode = .behindWindow
+        visualEffectView.state = .active
+        visualEffectView.wantsLayer = true
+        visualEffectView.maskImage = Self.roundedMaskImage(cornerRadius: cornerRadius)
+        visualEffectView.appearance = NSAppearance(named: .darkAqua)
+        addSubview(visualEffectView)
+
+        tintView.wantsLayer = true
+        tintView.layer?.cornerRadius = cornerRadius
+        tintView.layer?.masksToBounds = true
+        addSubview(tintView)
+
+        borderView.wantsLayer = true
+        borderView.layer?.cornerRadius = cornerRadius
+        borderView.layer?.borderWidth = 1
+        borderView.layer?.backgroundColor = NSColor.clear.cgColor
+        addSubview(borderView)
+
+        addSubview(textCanvas)
+
+        headerBar.wantsLayer = true
+        headerBar.alphaValue = 0
+        headerBar.isHidden = true
+        addSubview(headerBar)
+
+        statusDot.wantsLayer = true
+        statusDot.layer?.cornerRadius = 3.5
+        statusDot.layer?.backgroundColor = NSColor(srgbRed: 0.57, green: 0.84, blue: 0.76, alpha: 1).cgColor
+        headerBar.addSubview(statusDot)
+
+        statusLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        statusLabel.textColor = NSColor.white.withAlphaComponent(0.82)
+        statusLabel.lineBreakMode = .byTruncatingTail
+        headerBar.addSubview(statusLabel)
+
+        configurePillButton(modeButton, action: #selector(handleCycleMode))
+        configureIconButton(styleButton, symbol: "slider.horizontal.3", action: #selector(handleStylePopover))
+        configureIconButton(lockButton, symbol: "lock.open", action: #selector(handleToggleLock))
+        configureIconButton(stopButton, symbol: "stop.fill", tint: NSColor(srgbRed: 1.0, green: 0.56, blue: 0.62, alpha: 1), action: #selector(handleStop))
+        configureIconButton(mainWindowButton, symbol: "macwindow", action: #selector(handleMainWindow))
+        configureIconButton(closeButton, symbol: "xmark", action: #selector(handleClose))
+
+        for button in [modeButton, styleButton, lockButton, stopButton, mainWindowButton, closeButton] {
+            headerBar.addSubview(button)
+        }
+
+        resizeGrip.alphaValue = 0
+        addSubview(resizeGrip)
+
+        hintPill.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        hintPill.textColor = NSColor.white.withAlphaComponent(0.92)
+        hintPill.alignment = .center
+        hintPill.wantsLayer = true
+        hintPill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
+        hintPill.layer?.cornerRadius = 11
+        hintPill.layer?.masksToBounds = true
+        hintPill.isHidden = true
+        addSubview(hintPill)
+
+        refreshLocalization()
+    }
+
+    private static func roundedMaskImage(cornerRadius: CGFloat) -> NSImage {
+        let edge = cornerRadius * 2 + 2
+        let size = NSSize(width: edge, height: edge)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: cornerRadius, left: cornerRadius, bottom: cornerRadius, right: cornerRadius)
+        image.resizingMode = .stretch
+        return image
+    }
+
+    private func configurePillButton(_ button: NSButton, action: Selector) {
+        button.bezelStyle = .regularSquare
+        button.isBordered = false
+        button.wantsLayer = true
+        button.layer?.cornerRadius = 6
+        button.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        button.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        button.contentTintColor = NSColor.white.withAlphaComponent(0.95)
+        button.lineBreakMode = .byTruncatingTail
+        button.target = self
+        button.action = action
+    }
+
+    private func configureIconButton(
+        _ button: NSButton,
+        symbol: String,
+        tint: NSColor = NSColor.white.withAlphaComponent(0.88),
+        action: Selector
+    ) {
+        button.bezelStyle = .regularSquare
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        button.contentTintColor = tint
+        button.wantsLayer = true
+        button.layer?.cornerRadius = 6
+        button.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        button.target = self
+        button.action = action
+    }
+
+    private func layoutHeaderBar() {
+        let width = headerBar.bounds.width
+        let height = headerBar.bounds.height
+        let iconSize: CGFloat = 22
+        let spacing: CGFloat = 5
+        var rightX = width
+
+        let iconButtons: [NSButton] = [closeButton, mainWindowButton, stopButton, lockButton, styleButton]
+            .filter { !$0.isHidden }
+        for button in iconButtons {
+            rightX -= iconSize
+            button.frame = NSRect(x: max(0, rightX), y: ((height - iconSize) / 2).rounded(), width: iconSize, height: iconSize)
+            rightX -= spacing
+        }
+
+        modeButton.sizeToFit()
+        let maxAllowedModeWidth = max(44, rightX - 18)
+        let modeW = min(maxAllowedModeWidth, max(44, modeButton.frame.width + 14))
+        rightX -= modeW
+        modeButton.frame = NSRect(x: max(14, rightX), y: ((height - iconSize) / 2).rounded(), width: modeW, height: iconSize)
+        rightX -= 8
+
+        let dotSize: CGFloat = 7
+        statusDot.frame = NSRect(x: 2, y: ((height - dotSize) / 2).rounded(), width: dotSize, height: dotSize)
+        let labelX = statusDot.frame.maxX + 6
+        let labelW = max(0, rightX - labelX)
+        statusLabel.frame = NSRect(x: labelX, y: ((height - 15) / 2).rounded(), width: labelW, height: 15)
+        statusLabel.isHidden = labelW < 36
+    }
+
+    private func updateHoverChrome(animated: Bool) {
+        let showControls = !isLocked && (isHovered || isPopoverOpen || !activeResizeEdge.isEmpty)
+        let targetAlpha: CGFloat = showControls ? 1 : 0
+        let duration: TimeInterval = animated ? 0.16 : 0
+        chromeAnimationGeneration += 1
+        let gen = chromeAnimationGeneration
+
+        if showControls {
+            headerBar.isHidden = false
+        }
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = duration
+            headerBar.animator().alphaValue = targetAlpha
+            resizeGrip.animator().alphaValue = showControls ? 0.85 : 0
+        } completionHandler: { [weak self] in
+            guard let self, self.chromeAnimationGeneration == gen else { return }
+            if !showControls {
+                self.headerBar.isHidden = true
+            }
+        }
+        updateVisualAppearance(animated: animated)
+    }
+
+    private func updateVisualAppearance(animated: Bool) {
+        let showHoverFrame = !isLocked && (isHovered || isPopoverOpen || !activeResizeEdge.isEmpty)
+        let opacity = CGFloat(prefs.backgroundOpacity)
+        let darkSlate = NSColor(srgbRed: 0.06, green: 0.09, blue: 0.08, alpha: 1)
+
+        let effectAlpha: CGFloat
+        let tintAlpha: CGFloat
+        let borderAlpha: CGFloat
+
+        switch prefs.backdropStyle {
+        case .frosted:
+            if opacity <= 0.02 {
+                effectAlpha = 0
+                tintAlpha = showHoverFrame ? 0.24 : 0
+                borderAlpha = showHoverFrame ? 0.34 : 0
+            } else {
+                effectAlpha = min(1.0, opacity * 1.15)
+                tintAlpha = opacity * 0.58
+                borderAlpha = showHoverFrame ? 0.30 : max(0.08, opacity * 0.18)
+            }
+        case .tinted:
+            effectAlpha = 0
+            if opacity <= 0.02 {
+                tintAlpha = showHoverFrame ? 0.24 : 0
+                borderAlpha = showHoverFrame ? 0.34 : 0
+            } else {
+                tintAlpha = opacity
+                borderAlpha = showHoverFrame ? 0.30 : max(0.08, opacity * 0.18)
+            }
+        case .textOnly:
+            effectAlpha = 0
+            tintAlpha = showHoverFrame ? 0.24 : 0
+            borderAlpha = showHoverFrame ? 0.34 : 0
+        }
+
+        visualAnimationGeneration += 1
+        let gen = visualAnimationGeneration
+        if effectAlpha > 0.005 {
+            visualEffectView.isHidden = false
+        }
+
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.allowsImplicitAnimation = true
+                self.visualEffectView.animator().alphaValue = effectAlpha
+                self.tintView.layer?.backgroundColor = darkSlate.withAlphaComponent(tintAlpha).cgColor
+                self.borderView.layer?.borderColor = NSColor.white.withAlphaComponent(borderAlpha).cgColor
+            } completionHandler: { [weak self] in
+                guard let self, self.visualAnimationGeneration == gen else { return }
+                self.visualEffectView.isHidden = effectAlpha <= 0.005
+            }
+        } else {
+            visualEffectView.alphaValue = effectAlpha
+            visualEffectView.isHidden = effectAlpha <= 0.005
+            tintView.layer?.backgroundColor = darkSlate.withAlphaComponent(tintAlpha).cgColor
+            borderView.layer?.borderColor = NSColor.white.withAlphaComponent(borderAlpha).cgColor
+        }
+    }
+
+    // MARK: - Actions
+
+    @objc private func handleCycleMode() { onCycleDisplayMode?() }
+    @objc private func handleStylePopover(_ sender: NSButton) { onToggleStylePopover?(sender) }
+    @objc private func handleToggleLock() { onToggleLock?() }
+    @objc private func handleStop() { onStopRecording?() }
+    @objc private func handleMainWindow() { onOpenMainWindow?() }
+    @objc private func handleClose() { onCloseRequested?() }
+}
+
+// MARK: - Native CoreText Subtitle Renderer
+
+private final class SubtitleTextCanvas: NSView {
+    private var snapshot = SubtitleContentSnapshot(previous: nil, current: nil)
+    private var placeholder = ""
+    private var fontSize: Double = SubtitleStyle.defaultFontSize
+    private var useTextShadow = false
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+
+    func update(snapshot: SubtitleContentSnapshot, placeholder: String) {
+        guard self.snapshot != snapshot || self.placeholder != placeholder else { return }
+        self.snapshot = snapshot
+        self.placeholder = placeholder
+        needsDisplay = true
+    }
+
+    func applyStyle(fontSize: Double, useTextShadow: Bool) {
+        guard self.fontSize != fontSize || self.useTextShadow != useTextShadow else { return }
+        self.fontSize = fontSize
+        self.useTextShadow = useTextShadow
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let width = bounds.width
+        let height = bounds.height
+        guard width > 20, height > 12 else { return }
+
+        // Slight horizontal safety margin keeps stroked/shadowed glyphs strictly inside bounds.
+        let layoutWidth = max(40, width - 8)
+        let lines = SubtitleLayout.layoutLines(
+            snapshot: snapshot,
+            placeholder: placeholder,
+            fontSize: fontSize,
+            width: layoutWidth,
+            availableHeight: height
+        )
+        guard !lines.isEmpty else { return }
+
+        let blockHeight = SubtitleLayout.blockHeight(of: lines)
+
+        // Bottom-anchor live captions; vertically center idle/empty placeholder.
+        var cursorY: CGFloat = snapshot.isEmpty
+            ? max(0, (height - blockHeight) / 2)
+            : max(0, height - blockHeight)
+
+        for (idx, line) in lines.enumerated() {
+            let (color, weight) = style(for: line.role)
+            let font = NSFont.systemFont(ofSize: CGFloat(line.fontSize), weight: weight)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: color
+            ]
+            let attrString = NSAttributedString(string: line.text, attributes: attrs)
+            let ctLine = CTLineCreateWithAttributedString(attrString)
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            let typographicWidth = CGFloat(CTLineGetTypographicBounds(ctLine, &ascent, &descent, &leading))
+
+            let drawX = max(4, ((width - min(typographicWidth, width - 8)) / 2).rounded())
+            let baselineY = cursorY + ((line.lineHeight + ascent - descent) / 2).rounded()
+
+            ctx.saveGState()
+            // Flip text matrix back upright inside our flipped NSView so CoreText draws right-side up.
+            ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+            ctx.textPosition = CGPoint(x: drawX, y: baselineY)
+
+            if useTextShadow {
+                ctx.setShadow(offset: CGSize(width: 0, height: 1.5), blur: 4.5, color: NSColor.black.withAlphaComponent(0.95).cgColor)
+                CTLineDraw(ctLine, ctx)
+                // Second crisp pass for high legibility over bright backgrounds without stroke width inflation.
+                ctx.setShadow(offset: CGSize(width: 0, height: 0), blur: 1.5, color: NSColor.black.withAlphaComponent(0.85).cgColor)
+                ctx.textPosition = CGPoint(x: drawX, y: baselineY)
+                CTLineDraw(ctLine, ctx)
+            } else {
+                ctx.setShadow(offset: CGSize(width: 0, height: 0.5), blur: 1.5, color: NSColor.black.withAlphaComponent(0.45).cgColor)
+                CTLineDraw(ctLine, ctx)
+            }
+            ctx.restoreGState()
+
+            cursorY += line.lineHeight
+            if idx + 1 < lines.count {
+                let next = lines[idx + 1]
+                let transitionsEntry = line.role.isPrevious && !next.role.isPrevious
+                cursorY += transitionsEntry ? SubtitleLayout.entryGap : SubtitleLayout.lineGap
+            }
+        }
+    }
+
+    private func style(for role: SubtitleLayout.StyledLine.Role) -> (NSColor, NSFont.Weight) {
+        let mint = NSColor(srgbRed: 0.57, green: 0.84, blue: 0.76, alpha: 1) // Shengjian dark primary #91D5C3
+        switch role {
+        case .currentSource:
+            return (NSColor(srgbRed: 0.96, green: 0.98, blue: 0.97, alpha: 0.98), .medium)
+        case .currentTranslation:
+            return (mint, .semibold)
+        case .previousSource:
+            return (NSColor.white.withAlphaComponent(0.56), .regular)
+        case .previousTranslation:
+            return (mint.withAlphaComponent(0.62), .medium)
+        case .placeholder:
+            return (NSColor.white.withAlphaComponent(0.72), .regular)
+        }
+    }
+}
+
+// MARK: - Corner Resize Grip Visual Indicator
+
+private final class SubtitleResizeGripView: NSView {
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.55).cgColor)
+        ctx.setLineWidth(1.2)
+        ctx.setLineCap(.round)
+        let offsets: [CGFloat] = [3, 7, 11]
+        for offset in offsets {
+            ctx.move(to: CGPoint(x: bounds.maxX - offset, y: bounds.minY + 1))
+            ctx.addLine(to: CGPoint(x: bounds.maxX - 1, y: bounds.minY + offset))
+        }
+        ctx.strokePath()
+    }
+}
+
+// MARK: - Native AppKit Style Popover
+
+private final class SubtitleStylePopoverController: NSViewController {
+    var onChangeDisplayMode: ((SubtitleDisplayMode) -> Void)?
+    var onChangeBackdropStyle: ((SubtitleBackdropStyle) -> Void)?
+    var onChangeOpacity: ((Double) -> Void)?
+    var onChangeFontSize: ((Double) -> Void)?
+    var onToggleAutoShowSystem: ((Bool) -> Void)?
+    var onToggleHideInScreenShare: ((Bool) -> Void)?
+    var onToggleClickThrough: ((Bool) -> Void)?
+    var onResetFrame: (() -> Void)?
+
+    private var prefs: SubtitlePreferences
+    private var clickThroughLocked: Bool
+
+    private let popoverWidth: CGFloat = 344
+    private let horizontalPadding: CGFloat = 16
+    private var contentWidth: CGFloat { popoverWidth - horizontalPadding * 2 }
+
+    private let displayModeLabel = NSTextField(labelWithString: "")
+    private let displayModeControl = NSSegmentedControl()
+    private let backdropLabel = NSTextField(labelWithString: "")
+    private let backdropControl = NSSegmentedControl()
+    private let opacityTitleLabel = NSTextField(labelWithString: "")
+    private let opacityValueLabel = NSTextField(labelWithString: "")
+    private let opacitySlider = NSSlider(value: 78, minValue: 0, maxValue: 100, target: nil, action: nil)
+    private let fontSizeTitleLabel = NSTextField(labelWithString: "")
+    private let fontSizeValueLabel = NSTextField(labelWithString: "")
+    private let fontSizeSlider = NSSlider(value: 22, minValue: SubtitleStyle.minFontSize, maxValue: SubtitleStyle.maxFontSize, target: nil, action: nil)
+    private let autoShowCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let hideShareCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let lockCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let lockHintLabel = NSTextField(wrappingLabelWithString: "")
+    private let resetButton = NSButton()
+
+    init(prefs: SubtitlePreferences, clickThroughLocked: Bool) {
+        self.prefs = prefs
+        self.clickThroughLocked = clickThroughLocked
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func loadView() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: popoverWidth, height: 340))
+        root.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 14, left: horizontalPadding, bottom: 14, right: horizontalPadding)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            root.widthAnchor.constraint(equalToConstant: popoverWidth),
+            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: root.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        ])
+
+        styleSectionLabel(displayModeLabel)
+        configureSegmentedControl(displayModeControl, count: SubtitleDisplayMode.allCases.count, action: #selector(handleDisplayModeChanged))
+
+        styleSectionLabel(backdropLabel)
+        configureSegmentedControl(backdropControl, count: SubtitleBackdropStyle.allCases.count, action: #selector(handleBackdropChanged))
+
+        styleSectionLabel(opacityTitleLabel)
+        styleValueLabel(opacityValueLabel)
+        opacitySlider.isContinuous = true
+        opacitySlider.target = self
+        opacitySlider.action = #selector(handleOpacityChanged)
+        opacitySlider.translatesAutoresizingMaskIntoConstraints = false
+
+        styleSectionLabel(fontSizeTitleLabel)
+        styleValueLabel(fontSizeValueLabel)
+        fontSizeSlider.isContinuous = true
+        fontSizeSlider.target = self
+        fontSizeSlider.action = #selector(handleFontSizeChanged)
+        fontSizeSlider.translatesAutoresizingMaskIntoConstraints = false
+
+        configureWrappingCheckbox(autoShowCheckbox, action: #selector(handleAutoShowChanged))
+        configureWrappingCheckbox(hideShareCheckbox, action: #selector(handleHideShareChanged))
+        configureWrappingCheckbox(lockCheckbox, action: #selector(handleLockChanged))
+
+        lockHintLabel.font = NSFont.systemFont(ofSize: 10.5)
+        lockHintLabel.textColor = NSColor.secondaryLabelColor
+        lockHintLabel.lineBreakMode = .byWordWrapping
+        lockHintLabel.maximumNumberOfLines = 0
+        lockHintLabel.preferredMaxLayoutWidth = contentWidth
+        lockHintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        resetButton.bezelStyle = .rounded
+        resetButton.controlSize = .small
+        resetButton.target = self
+        resetButton.action = #selector(handleReset)
+
+        let opacityHeader = makeHeaderRow(title: opacityTitleLabel, value: opacityValueLabel)
+        let fontHeader = makeHeaderRow(title: fontSizeTitleLabel, value: fontSizeValueLabel)
+
+        stack.addArrangedSubview(displayModeLabel)
+        stack.addArrangedSubview(displayModeControl)
+        stack.addArrangedSubview(backdropLabel)
+        stack.addArrangedSubview(backdropControl)
+        stack.addArrangedSubview(opacityHeader)
+        stack.addArrangedSubview(opacitySlider)
+        stack.addArrangedSubview(fontHeader)
+        stack.addArrangedSubview(fontSizeSlider)
+
+        let sep1 = NSBox()
+        sep1.boxType = .separator
+        sep1.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(sep1)
+
+        stack.addArrangedSubview(autoShowCheckbox)
+        stack.addArrangedSubview(hideShareCheckbox)
+        stack.addArrangedSubview(lockCheckbox)
+        stack.addArrangedSubview(lockHintLabel)
+
+        let sep2 = NSBox()
+        sep2.boxType = .separator
+        sep2.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(sep2)
+
+        stack.addArrangedSubview(resetButton)
+
+        for fullWidthView in [
+            displayModeControl, backdropControl, opacityHeader, opacitySlider,
+            fontHeader, fontSizeSlider, autoShowCheckbox, hideShareCheckbox,
+            lockCheckbox, lockHintLabel, sep1, sep2
+        ] as [NSView] {
+            fullWidthView.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        }
+
+        self.view = root
+        refreshLocalization()
+        sync(prefs: prefs, clickThroughLocked: clickThroughLocked)
+    }
+
+    func refreshLocalization() {
+        let lang = InterfaceLanguageSettings.shared
+        displayModeLabel.stringValue = lang.string("显示内容")
+        for (i, mode) in SubtitleDisplayMode.allCases.enumerated() {
+            displayModeControl.setLabel(lang.string(mode.titleKey), forSegment: i)
+        }
+        backdropLabel.stringValue = lang.string("背景风格")
+        for (i, style) in SubtitleBackdropStyle.allCases.enumerated() {
+            backdropControl.setLabel(lang.string(style.titleKey), forSegment: i)
+        }
+        opacityTitleLabel.stringValue = lang.string("背景不透明度")
+        fontSizeTitleLabel.stringValue = lang.string("字号")
+        autoShowCheckbox.title = lang.string("系统声音录制时自动打开")
+        hideShareCheckbox.title = lang.string("屏幕共享时隐藏字幕")
+        lockCheckbox.title = lang.string("锁定位置（鼠标穿透）")
+        lockHintLabel.stringValue = lang.string("锁定后可从顶部菜单栏一键解锁")
+        resetButton.title = lang.string("回到默认位置与大小")
+    }
+
+    func sync(prefs: SubtitlePreferences, clickThroughLocked: Bool) {
+        self.prefs = prefs
+        self.clickThroughLocked = clickThroughLocked
+        if let idx = SubtitleDisplayMode.allCases.firstIndex(of: prefs.displayMode) {
+            displayModeControl.selectedSegment = idx
+        }
+        if let idx = SubtitleBackdropStyle.allCases.firstIndex(of: prefs.backdropStyle) {
+            backdropControl.selectedSegment = idx
+        }
+        let opacityPct = (prefs.backgroundOpacity * 100).rounded()
+        opacitySlider.doubleValue = opacityPct
+        opacityValueLabel.stringValue = "\(Int(opacityPct))%"
+        let sizePt = prefs.fontSize.rounded()
+        fontSizeSlider.doubleValue = sizePt
+        fontSizeValueLabel.stringValue = "\(Int(sizePt)) pt"
+        autoShowCheckbox.state = prefs.autoShowOnSystemAudio ? .on : .off
+        hideShareCheckbox.state = prefs.hideInScreenShare ? .on : .off
+        lockCheckbox.state = clickThroughLocked ? .on : .off
+    }
+
+    private func configureSegmentedControl(_ control: NSSegmentedControl, count: Int, action: Selector) {
+        control.segmentCount = count
+        control.segmentStyle = .rounded
+        control.segmentDistribution = .fillProportionally
+        control.controlSize = .small
+        control.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        control.trackingMode = .selectOne
+        control.target = self
+        control.action = action
+        control.translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    private func configureWrappingCheckbox(_ checkbox: NSButton, action: Selector) {
+        checkbox.font = NSFont.systemFont(ofSize: 12)
+        checkbox.lineBreakMode = .byWordWrapping
+        checkbox.cell?.wraps = true
+        checkbox.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        checkbox.target = self
+        checkbox.action = action
+        checkbox.translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    private func styleSectionLabel(_ label: NSTextField) {
+        label.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        label.textColor = NSColor.labelColor
+    }
+
+    private func styleValueLabel(_ label: NSTextField) {
+        label.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        label.textColor = NSColor.secondaryLabelColor
+        label.alignment = .right
+    }
+
+    private func makeHeaderRow(title: NSTextField, value: NSTextField) -> NSStackView {
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let row = NSStackView(views: [title, spacer, value])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.translatesAutoresizingMaskIntoConstraints = false
+        return row
+    }
+
+    @objc private func handleDisplayModeChanged() {
+        let idx = displayModeControl.selectedSegment
+        guard SubtitleDisplayMode.allCases.indices.contains(idx) else { return }
+        onChangeDisplayMode?(SubtitleDisplayMode.allCases[idx])
+    }
+
+    @objc private func handleBackdropChanged() {
+        let idx = backdropControl.selectedSegment
+        guard SubtitleBackdropStyle.allCases.indices.contains(idx) else { return }
+        onChangeBackdropStyle?(SubtitleBackdropStyle.allCases[idx])
+    }
+
+    @objc private func handleOpacityChanged() {
+        let value = opacitySlider.doubleValue / 100.0
+        opacityValueLabel.stringValue = "\(Int(opacitySlider.doubleValue.rounded()))%"
+        onChangeOpacity?(value)
+    }
+
+    @objc private func handleFontSizeChanged() {
+        let size = fontSizeSlider.doubleValue.rounded()
+        fontSizeValueLabel.stringValue = "\(Int(size)) pt"
+        onChangeFontSize?(size)
+    }
+
+    @objc private func handleAutoShowChanged() {
+        onToggleAutoShowSystem?(autoShowCheckbox.state == .on)
+    }
+
+    @objc private func handleHideShareChanged() {
+        onToggleHideInScreenShare?(hideShareCheckbox.state == .on)
+    }
+
+    @objc private func handleLockChanged() {
+        onToggleClickThrough?(lockCheckbox.state == .on)
+    }
+
+    @objc private func handleReset() {
+        onResetFrame?()
     }
 }

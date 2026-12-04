@@ -580,6 +580,7 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         try await runSeedLiveInterpretTests(qwenBase: base, audioURL: audioURL)
         try await runSonioxTests(qwenBase: base, audioURL: audioURL)
         try await runErrorLogTests(qwenBase: base, audioURL: audioURL)
+        try runSubtitleLinkageTests()
     }
 
     @MainActor static func runBuiltInServiceMigrationTests() throws {
@@ -2130,6 +2131,62 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         app.selectLiveProfile(qwenProfile.id)
         try check(app.liveConfiguration.speechOutputActive, "speech preference returns with Qwen")
         print("PASS: Soniox protocol, token reducer, errors, guide prompts, AppModel recording and speech gating")
+    }
+
+    @MainActor static func runSubtitleLinkageTests() throws {
+        let suite = "recorder.subtitle.linkage.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let app = AppModel(defaults: defaults, integrateSystem: false)
+        defer { app.shutdown() }
+        app.state = "ready"
+
+        try check(app.subtitleAutoShowOnSystemAudio == true, "auto-show floating subtitle defaults to true")
+        try check(!app.subtitleMode && !app.subtitleClickThroughLocked, "subtitle starts closed and unlocked")
+
+        app.setAudioSource(AudioInputSource.microphone.rawValue)
+        try check(!app.isSystemAudioMode, "microphone is not system audio mode")
+        app.autoOpenSubtitleIfNeeded(for: .microphone)
+        try check(!app.subtitleMode, "microphone mode does not auto-open floating subtitle")
+
+        app.setAudioSource(AudioInputSource.system.rawValue)
+        try check(app.isSystemAudioMode, "system audio sets isSystemAudioMode")
+        app.autoOpenSubtitleIfNeeded(for: .system)
+        try check(app.subtitleMode, "system audio recording auto-opens floating subtitle")
+
+        // Locking click-through works while open and resets when subtitle is closed.
+        app.setSubtitleClickThroughLocked(true)
+        try check(app.subtitleClickThroughLocked, "click-through lock engages while subtitle is open")
+        app.setSubtitleMode(false)
+        try check(!app.subtitleMode && !app.subtitleClickThroughLocked, "closing subtitle clears click-through lock")
+        app.setSubtitleClickThroughLocked(true)
+        try check(!app.subtitleClickThroughLocked, "cannot lock click-through while subtitle is closed")
+
+        // Disabling auto-show persists and suppresses automatic opening for both system & systemMix.
+        app.setSubtitleAutoShowOnSystemAudio(false)
+        try check(!app.subtitleAutoShowOnSystemAudio, "auto-show preference updated")
+        try check(SubtitlePreferences.load(from: defaults).autoShowOnSystemAudio == false, "auto-show preference persisted")
+        app.autoOpenSubtitleIfNeeded(for: .system)
+        app.autoOpenSubtitleIfNeeded(for: .systemMix)
+        try check(!app.subtitleMode, "disabled auto-show does not open subtitle")
+
+        // Re-enabling works for systemMix as well.
+        app.setSubtitleAutoShowOnSystemAudio(true)
+        app.autoOpenSubtitleIfNeeded(for: .systemMix)
+        try check(app.subtitleMode, "systemMix auto-opens floating subtitle when enabled")
+
+        // LiveTranslate profile-switch continuation must not reopen a subtitle the user closed.
+        app.setSubtitleMode(false)
+        app.autoOpenSubtitleIfNeeded(for: .system, continuingAfterProfileSwitch: true)
+        try check(!app.subtitleMode, "continuingAfterProfileSwitch suppresses auto-reopening closed subtitle")
+
+        // openMainWindow invokes the registered SwiftUI scene opener even when no main window is open.
+        var reopenCount = 0
+        app.openMainWindowAction = { reopenCount += 1 }
+        app.openMainWindow()
+        try check(reopenCount == 1, "openMainWindow invokes registered scene opener")
+        print("PASS: AppModel system audio floating subtitle linkage, continuation guard, main-window reopen and lock reset")
     }
 }
 

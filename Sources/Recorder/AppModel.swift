@@ -34,7 +34,15 @@ struct Transcript: Identifiable {
 
 final class AppModel: ObservableObject {
     @Published private(set) var subtitleMode = false
+    @Published private(set) var subtitleClickThroughLocked = false
+    @Published private(set) var subtitleAutoShowOnSystemAudio = true
     private var subtitleWindow: SubtitleWindowController?
+    private var suppressAutoSubtitleForContinuation = false
+    /// Registered from the SwiftUI scene so the floating subtitle can reopen the main window even after it is closed.
+    var openMainWindowAction: (() -> Void)?
+    var isSystemAudioMode: Bool {
+        (AudioInputSource(rawValue: audioSource) ?? .microphone).usesSystemAudio
+    }
     @Published var state = "connecting" {
         didSet {
             let active = ["recording", "finalizing"]
@@ -321,6 +329,7 @@ final class AppModel: ObservableObject {
         audioSource = restoredInput.source.rawValue
         audioFileURL = restoredInput.fileURL
         restoringAudioSource = false
+        subtitleAutoShowOnSystemAudio = SubtitlePreferences.load(from: defaults).autoShowOnSystemAudio
         let persist = defaults.object(forKey: Self.persistSessionsKey) as? Bool ?? true
         // Tests (integrateSystem: false) never touch the real sessions directory unless they pass a store.
         sessionLibrary = SessionLibrary(store: sessionStore ?? (integrateSystem ? SessionStore() : nil), persist: persist)
@@ -399,14 +408,62 @@ final class AppModel: ObservableObject {
 
     func setSubtitleMode(_ enabled: Bool) {
         subtitleMode = enabled
+        if !enabled {
+            subtitleClickThroughLocked = false
+        }
+        guard integrateSystem else { return }
         if enabled {
             if subtitleWindow == nil {
-                subtitleWindow = SubtitleWindowController(model: self) { [weak self] in self?.subtitleMode = false }
+                subtitleWindow = SubtitleWindowController(model: self, defaults: liveDefaults) { [weak self] in
+                    self?.subtitleMode = false
+                    self?.subtitleClickThroughLocked = false
+                    self?.subtitleWindow = nil
+                }
             }
+            subtitleWindow?.setClickThroughLocked(subtitleClickThroughLocked)
             subtitleWindow?.show()
         } else {
             subtitleWindow?.close()
             subtitleWindow = nil
+        }
+    }
+
+    func setSubtitleClickThroughLocked(_ locked: Bool) {
+        let effective = subtitleMode ? locked : false
+        subtitleClickThroughLocked = effective
+        subtitleWindow?.setClickThroughLocked(effective)
+    }
+
+    func setSubtitleAutoShowOnSystemAudio(_ enabled: Bool) {
+        subtitleAutoShowOnSystemAudio = enabled
+        var prefs = SubtitlePreferences.load(from: liveDefaults)
+        prefs.autoShowOnSystemAudio = enabled
+        prefs.save(to: liveDefaults)
+        subtitleWindow?.syncAutoShowPreference(enabled)
+    }
+
+    func autoOpenSubtitleIfNeeded(for mode: AudioInputSource, continuingAfterProfileSwitch: Bool? = nil) {
+        let suppressed = continuingAfterProfileSwitch ?? suppressAutoSubtitleForContinuation
+        suppressAutoSubtitleForContinuation = false
+        guard !suppressed, mode.usesSystemAudio, subtitleAutoShowOnSystemAudio, !subtitleMode else { return }
+        setSubtitleMode(true)
+    }
+
+    func openMainWindow() {
+        if integrateSystem {
+            NSApp.activate(ignoringOtherApps: true)
+            if let existing = NSApp.windows.first(where: { !($0 is NSPanel) && $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }) {
+                if existing.isMiniaturized { existing.deminiaturize(nil) }
+                existing.makeKeyAndOrderFront(nil)
+                return
+            }
+        }
+        if let reopen = openMainWindowAction {
+            reopen()
+            return
+        }
+        if integrateSystem {
+            NSApp.sendAction(#selector(NSResponder.newWindowForTab(_:)), to: nil, from: nil)
         }
     }
 
@@ -672,6 +729,7 @@ final class AppModel: ObservableObject {
             // An explicit "继续录制" starts recording in the displayed conversation.
             if let viewed = viewedSession { selectSession(viewed.id) }
         }
+        suppressAutoSubtitleForContinuation = continuingAfterProfileSwitch
         error = ""; pendingStart = true
         startAttempt = UUID()
         let attempt = startAttempt
@@ -791,6 +849,7 @@ final class AppModel: ObservableObject {
                         try await self.additionalInput.startSystem()
                         guard self.session == currentSession, self.recording else { return }
                         self.screenCaptureAuthorized = true
+                        self.autoOpenSubtitleIfNeeded(for: .system)
                     } catch {
                         guard self.session == currentSession, self.recording else { return }
                         self.updateScreenCapturePermission()
@@ -818,6 +877,7 @@ final class AppModel: ObservableObject {
                         try await self.additionalInput.startSystem()
                         guard self.session == currentSession, self.recording else { return }
                         self.screenCaptureAuthorized = true
+                        self.autoOpenSubtitleIfNeeded(for: .systemMix)
                     } catch {
                         guard self.session == currentSession, self.recording else { return }
                         self.updateScreenCapturePermission()
@@ -859,6 +919,7 @@ final class AppModel: ObservableObject {
     func stop() {
         startAttempt = UUID()
         pendingStart = false
+        suppressAutoSubtitleForContinuation = false
         stopInputs()
         audioLock.lock(); accepting = false; audioLock.unlock()
         level = 0
