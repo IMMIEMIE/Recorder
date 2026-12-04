@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-声笺 (Local Recorder) — an Apple Silicon–only macOS app (macOS 14+) for near-real-time local speech transcription. A single-process Swift app: the SwiftUI front end and an in-process backend that runs MLX inference through mlx-swift (until 0.3.x a separate Python/MLX process did this; see `spikes/HANDOFF.md` and `docs/REFACTOR-MLX-SWIFT.md`). User-facing strings, error messages, and docs are in Simplified Chinese; keep new UI text and error messages consistent with that.
+声笺 (English name Sonoleaf; formerly "Local Recorder", and the English UI, Windows packages and Android `app_name` still say "Shengjian") — an Apple Silicon–only macOS app (macOS 14+) for near-real-time local speech transcription. A single-process Swift app: the SwiftUI front end and an in-process backend that runs MLX inference through mlx-swift (until 0.3.x a separate Python/MLX process did this; see `spikes/HANDOFF.md` and `docs/REFACTOR-MLX-SWIFT.md`). User-facing strings, error messages, and docs are in Simplified Chinese; keep new UI text and error messages consistent with that. The root README comes in two files, `README.md` (Simplified Chinese) and `README.en.md` (English), linked to each other at the top: change both together and never mix the two languages in one file.
 
 ## Commands
 

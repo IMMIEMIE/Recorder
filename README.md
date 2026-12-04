@@ -1,68 +1,49 @@
-# 声笺 · Local Recorder
+# 声笺
 
-> Local-first, real-time speech transcription and translation for Apple Silicon Macs.
-> 面向 Apple Silicon Mac 的本地优先实时语音转写与翻译工具。
+**简体中文** | [English](README.en.md)
 
-![A microphone feeding a waveform into multilingual transcripts and subtitles](assets/readme/hero.png)
+> 面向 Apple Silicon Mac 的本地优先实时语音转写与翻译工具。英文名 **Sonoleaf**。
+
+![麦克风的声波变成多语言文字和字幕](assets/readme/hero.png)
 
 [![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-000000?logo=apple)](https://www.apple.com/macos/)
-[![Architecture](https://img.shields.io/badge/architecture-Apple%20Silicon-555555)](#requirements--环境要求)
+[![Architecture](https://img.shields.io/badge/architecture-Apple%20Silicon-555555)](#环境要求)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-## Windows x86 测试版
-
-`codex/windows-x86` 分支新增原生 Windows 32 位桌面移植，支持 Windows 10 1809 及以上（也可在 64 位 Windows 运行）。安装包包含 .NET 运行环境和 Whisper CPU 引擎：
-
-- 安装版：`dist/Shengjian-0.5.0-windows-x86-setup.exe`
-- 免安装版：`dist/Shengjian-0.5.0-windows-x86-portable.zip`（完整解压后运行 `Shengjian.exe`）
-- 首次使用：设置 → 本地模型 → 下载 Whisper Tiny → 保存；再选择音源开始转写。
-
-已移植麦克风、系统声音、音频文件、本地 Whisper、OpenAI 兼容转写、千问流式 ASR、文字版 LiveTranslate、API 逐句翻译、置顶字幕、托盘、快捷键及 TXT/SRT 导出。MLX/Qwen 本地识别及本地翻译、AI 提问、译音播放暂未移植。模型不包含在安装包中，本地模式无需 API Key。
-
-x64 0.6.1 预览版（Windows 11，CPU/NVIDIA CUDA，本地 Qwen3-ASR/Whisper 与本地翻译）的说明同样在 [windows/README.md](windows/README.md)。修复与迁移计划见 [windows/FIX-MIGRATION-PLAN.md](windows/FIX-MIGRATION-PLAN.md)。
-
-构建和验证详情见 [Windows 开发与使用说明](windows/README.md)。下方原有说明主要针对 macOS 版。
-
-## What it does / 项目简介
-
-**声笺 (Shengjian)** turns microphone, audio-file, or system-audio input into near-real-time text on your Mac. Recognition can use local MLX models, an OpenAI-compatible audio transcription API, or a streaming WebSocket ASR service (Qwen-Audio ASR Flash Streaming); the app can also show a floating subtitle window and translate completed sentences with either a local model or an API.
+## 项目简介
 
 **声笺**可将麦克风、音频文件或系统声音近实时转写为文本。识别可使用本机 MLX 模型、兼容 OpenAI 音频转写接口的 API 或千问流式语音识别（WebSocket）；应用还支持悬浮字幕窗口，以及通过本地模型或 API 对定稿句子进行翻译。
 
-Local transcription does not upload audio. Cloud LiveTranslate streams audio to the selected service; the experimental local Hy-SimulMT mode runs offline after its model is downloaded and its runtime has passed validation. API transcription sends speech segments to the selected service. Model downloads, optional AI prompts, and optional API translation also require network access; see [Privacy / 隐私](#privacy--隐私) for the exact boundary.
+本地转写不会上传音频。云端 LiveTranslate 会持续发送音频到所选服务；实验性的本地 Hy-SimulMT 模式在模型下载完成、推理程序通过验证后离线运行。API 识别会将语音片段发送到所选服务。模型下载、可选 AI 提问和可选 API 翻译也需要联网；准确的数据边界见[隐私](#隐私)。
 
-本地转写不会上传音频。云端 LiveTranslate 会持续发送音频到所选服务；实验性的本地 Hy-SimulMT 模式在模型下载完成、推理程序通过验证后离线运行。API 识别会将语音片段发送到所选服务。模型下载、可选 AI 提问和可选 API 翻译也需要联网；准确的数据边界见[隐私](#privacy--隐私)。
+本文以 macOS 版为主。其他平台：
 
-## Highlights / 特性
+- **Android**：只保留云端实时转译、会话记录与导出，见 [android/README.md](android/README.md)。
+- **Windows**：`windows/` 中是独立的 C#/.NET 移植，目前为预览版，见下文 [Windows 版（预览）](#windows-版预览)。
 
-- **Three audio sources** — microphone, audio file (WAV, AIFF, M4A, MP3, and other system-decodable formats), or system audio.
-  **三种音源** — 麦克风、音频文件（WAV、AIFF、M4A、MP3 等系统可解码格式）和系统声音。
-- **Local, near-real-time transcription** — Qwen3-ASR 1.7B by default; Whisper Large v3 Turbo is also available.
-  **本地近实时识别** — 默认 Qwen3-ASR 1.7B，也可切换至 Whisper Large v3 Turbo。
-- **API transcription** — OpenAI-compatible audio transcription or streaming WebSocket ASR (text appears while you speak), with configurable address, model ID, and API key.
-  **API 识别** — 支持 OpenAI 兼容音频转写和 WebSocket 流式识别（边说边出字），可配置地址、模型 ID 与 API Key。
-- **Smart endpointing** — reuses previews and conservatively detects sentence endings to reduce duplicate inference and awkward cutoffs.
-  **智能定稿** — 复用预览结果并保守判断句末，减少重复推理与生硬断句。
-- **Live translation** — local Qwen3/Hunyuan models or saved OpenAI-compatible API profiles, with nine target languages.
-  **实时翻译** — 可用本地 Qwen3/Hunyuan 模型或已保存的 OpenAI 兼容 API 服务，并内置九种目标语言。
-- **Subtitle and workflow tools** — always-on-top subtitles, text copy/export, menu-bar controls, and configurable shortcuts.
-  **字幕与工作流工具** — 置顶字幕、复制与导出文本、菜单栏控制及可配置快捷键。
+## 特性
 
-## Requirements / 环境要求
+- **三种音源** — 麦克风、音频文件（WAV、AIFF、M4A、MP3 等系统可解码格式）和系统声音。
+- **本地近实时识别** — 默认 Qwen3-ASR 1.7B，也可切换至 Whisper Large v3 Turbo。
+- **API 识别** — 支持 OpenAI 兼容音频转写和 WebSocket 流式识别（边说边出字），可配置地址、模型 ID 与 API Key。
+- **智能定稿** — 复用预览结果并保守判断句末，减少重复推理与生硬断句。
+- **实时翻译** — 可用本地 Qwen3/Hunyuan 模型或已保存的 OpenAI 兼容 API 服务，并内置九种目标语言。
+- **字幕与工作流工具** — 置顶字幕、复制与导出文本、菜单栏控制及可配置快捷键。
 
-| Requirement / 要求 | Details / 说明 |
+## 环境要求
+
+| 要求 | 说明 |
 | --- | --- |
-| Hardware / 硬件 | Apple Silicon Mac |
-| Operating system / 系统 | macOS 14 Sonoma 或更高版本 |
-| Build tools / 构建工具 | Xcode with the Metal Toolchain component (`xcodebuild -downloadComponent MetalToolchain`) / 完整 Xcode 及 Metal Toolchain 组件 |
-| Disk & network / 磁盘与网络 | Model weights are downloaded separately; the default ASR model is about 4.08 GB / 模型权重需另行下载；默认识别模型约 4.08 GB |
+| 硬件 | Apple Silicon Mac |
+| 系统 | macOS 14 Sonoma 或更高版本 |
+| 构建工具 | 完整 Xcode 及 Metal Toolchain 组件（`xcodebuild -downloadComponent MetalToolchain`） |
+| 磁盘与网络 | 模型权重需另行下载；默认识别模型约 4.08 GB |
 
-> The app is currently locally signed and not notarized, so macOS may require manual approval on first launch.
 > 当前应用为本地签名、未公证版本；首次启动时 macOS 可能要求手动允许。
 
-## Quick start / 快速开始
+## 快速开始
 
-### Build from source / 从源码构建
+### 从源码构建
 
 ```bash
 git clone https://github.com/IMMIEMIE/Recorder.git
@@ -71,50 +52,39 @@ cd Recorder
 open "dist/声笺.app"
 ```
 
-`build.sh` builds the Swift app (ordinary local MLX inference via [mlx-swift](https://github.com/ml-explore/mlx-swift), dependencies pinned in `Package.resolved`), compiles the MLX Metal kernels, and produces `dist/声笺.app`. A verified Hy-SimulMT helper is bundled separately when its real-model validation report matches the executable. Running the app needs no Python environment. To make a DMG as well:
-
-`build.sh` 构建 Swift 应用（普通本地模型通过 mlx-swift 在进程内推理，依赖版本锁定于 `Package.resolved`），编译 MLX 的 Metal 内核，生成 `dist/声笺.app`。当真实模型验证报告与可执行文件匹配时，另行打包 Hy-SimulMT 辅助进程；运行应用无需 Python 环境。如需 DMG，可继续运行：
+`build.sh` 构建 Swift 应用（普通本地模型通过 [mlx-swift](https://github.com/ml-explore/mlx-swift) 在进程内推理，依赖版本锁定于 `Package.resolved`），编译 MLX 的 Metal 内核，生成 `dist/声笺.app`。当真实模型验证报告与可执行文件匹配时，另行打包 Hy-SimulMT 辅助进程；运行应用无需 Python 环境。如需 DMG，可继续运行：
 
 ```bash
 ./scripts/package.sh
 ```
 
-### First transcription / 第一次转写
+### 第一次转写
 
-1. In **Settings → Transcription**, choose a local ASR model and select **Download model**, or choose **API service** and enter its base URL, audio transcription model ID, and API key before selecting **Connect / Switch**.
-   在**设置 → 转写**选择本地识别模型并点击**下载模型**，或选择 **API 服务**，填写 Base URL、音频转写模型 ID 和 API Key 后点击**连接 / 切换**。
-2. Choose microphone, audio file, or system audio in the main window.
-   在主窗口选择麦克风、音频文件或系统声音。
-3. Click **Start transcription** and grant the requested macOS permission.
-   点击**开始转写**，按提示授予 macOS 权限。
-4. Stop to process the final phrase; then copy or export the transcript.
-   停止后会处理尾句；随后可复制或导出文本。
+1. 在**设置 → 转写**选择本地识别模型并点击**下载模型**，或选择 **API 服务**，填写 Base URL、音频转写模型 ID 和 API Key 后点击**连接 / 切换**。
+2. 在主窗口选择麦克风、音频文件或系统声音。
+3. 点击**开始转写**，按提示授予 macOS 权限。
+4. 停止后会处理尾句；随后可复制或导出文本。
 
-Both apps follow the system language by default. To choose Simplified Chinese, Traditional Chinese, English, Japanese, Korean, Spanish, French, German, or Tamil, open **Settings → Transcription → Interface language** on macOS or **Settings → Interface language** on Android. On Android 13 and later, you can also use the system’s app language settings.
-两端默认跟随系统。要选择简体中文、繁体中文、英语、日语、韩语、西班牙语、法语、德语或泰米尔语，请打开 macOS 的**设置 → 转写 → 界面语言**或 Android 的**设置 → 界面语言**。Android 13 及以上也可通过系统的应用语言设置切换。
+两端默认跟随系统语言。要选择简体中文、繁体中文、英语、日语、韩语、西班牙语、法语、德语或泰米尔语，请打开 macOS 的**设置 → 转写 → 界面语言**或 Android 的**设置 → 界面语言**。Android 13 及以上也可通过系统的应用语言设置切换。
 
-Each recording belongs to a session in the sidebar (Today / Yesterday / Previous 7 days / Older). Select a past session to read it, then **Continue recording** to append to it; rename, export or delete sessions from the right-click menu. Export writes TXT or Markdown with both languages, source only, or translation only.
 每次录制都属于侧栏中的一个会话（今天 / 昨天 / 7 天内 / 更早）。选中历史会话即可查看，点**继续录制**会在其后追加；右键可重命名、导出或删除。导出支持 TXT 或 Markdown，内容可选双语、仅原文或仅译文。
 
-The default shortcut is `Control + Option + Space`. Open subtitle mode from the toolbar or menu bar. Subtitles show only the latest lines (YouTube-style bars or shadowed text); drag them or use the arrow keys (Shift: faster, Option: finer) while they are focused, and right-click for size, lines, background and translation. In the main window, new text no longer pulls you down while you read earlier lines; use “回到底部” (⌘↓) to jump back and follow again.
 默认快捷键为 `Control + Option + Space`；可从工具栏或菜单栏打开字幕模式。字幕只显示最新几行文字（每行半透明底色，或仅文字带阴影）；可拖动，或在字幕获得焦点时用方向键移动（⇧ 加速、⌥ 微调），右键可调整字号、行数、背景与译文。主窗口中向上翻看历史时，新文字不会再强制滚到底部；点「回到底部」（⌘↓）即可返回并继续自动跟随。
 
-## Models and translation / 模型与翻译
+## 模型与翻译
 
-### Speech recognition / 语音识别
+### 语音识别
 
-| Preset / 预设 | Model ID | Approx. download / 约下载大小 |
+| 预设 | 模型 ID | 约下载大小 |
 | --- | --- | --- |
-| Qwen3-ASR 1.7B (default / 默认) | `mlx-community/Qwen3-ASR-1.7B-bf16` | 4.08 GB |
+| Qwen3-ASR 1.7B（默认） | `mlx-community/Qwen3-ASR-1.7B-bf16` | 4.08 GB |
 | Whisper Large v3 Turbo | `mlx-community/whisper-large-v3-turbo` | 1.61 GB |
 
-Custom MLX-compatible Qwen3-ASR or Whisper IDs and local model directories are supported. Arbitrary Hugging Face and raw PyTorch/Transformers checkpoints are not directly supported.
 支持兼容 MLX 的自定义 Qwen3-ASR / Whisper ID 与本地模型目录；不直接支持任意 Hugging Face 模型或原始 PyTorch/Transformers 权重。
 
-For API recognition, enter the base URL such as `https://api.example.com/v1` and a model that supports `POST /audio/transcriptions`. The app sends WAV speech segments, including provisional previews, to that service; preview requests can increase usage and fees. API recognition requires a connection and does not download model weights.
 API 识别请填写 Base URL（如 `https://api.example.com/v1`）和支持 `POST /audio/transcriptions` 的模型。应用会将 WAV 语音片段（包括预览片段）发送给该服务；预览请求可能增加用量和费用。API 识别无需下载模型，但需要联网。
 
-#### Streaming ASR over WebSocket / WebSocket 流式识别
+#### WebSocket 流式识别
 
 在**设置 → 转写**选择 **API 服务 → API 类型 → WebSocket 调用**，只需填写千问AI平台（qianwenai.com）的 API Key。模型固定为 `qwen-audio-3.0-asr-flash-streaming`，接口固定为 `wss://maas.qianwenaiapi.com/api-ws/v1/inference`，不可修改。
 
@@ -124,30 +94,26 @@ API 识别请填写 Base URL（如 `https://api.example.com/v1`）和支持 `POS
 
 协议依据：[模型页面](https://www.qianwenai.com/models/qwen-audio-3.0-asr-flash-streaming)、[WebSocket 接入指南](https://help.aliyun.com/zh/model-studio/fun-asr-realtime-websocket-api)、[客户端事件](https://help.aliyun.com/zh/model-studio/fun-asr-client-events)、[服务端事件](https://help.aliyun.com/zh/model-studio/fun-asr-server-events)。
 
-### Sentence translation / 逐句翻译
+### 逐句翻译
 
-Translation runs only after a segment is finalized, never on transient preview text. Choose **Local model** or **API service** in **Settings → Translation**.
 翻译只处理定稿文本，不会发送识别中的预览文字。在**设置 → 翻译**中选择**本地模型**或 **API 服务**。
 
-| Local preset / 本地预设 | Model ID | Approx. download / 约下载大小 |
+| 本地预设 | 模型 ID | 约下载大小 |
 | --- | --- | --- |
-| Qwen3 4B Instruct (default / 默认) | `mlx-community/Qwen3-4B-Instruct-2507-4bit` | 2.26 GB |
+| Qwen3 4B Instruct（默认） | `mlx-community/Qwen3-4B-Instruct-2507-4bit` | 2.26 GB |
 | Hunyuan-MT 7B | `mlx-community/Hunyuan-MT-7B-4bit` | 4.22 GB |
-
-Targets are Simplified Chinese, Traditional Chinese, English, Japanese, Korean, French, German, Spanish, and Russian. API translation sends only finalized text to the saved service; fees are determined by that provider.
 
 目标语言包括简体中文、繁體中文、英语、日语、韩语、法语、德语、西班牙语和俄语。API 翻译仅将定稿文本发送给已保存服务；费用由服务商决定。
 
 ### LiveTranslate 独立实时翻译
 
-顶部的**使用 LiveTranslate 独立转写与翻译**开关启用该模式；下方的**使用本地模型 Hy-SimulMT**开关选择本地模型，关闭时使用云端 Qwen。升级后恢复原来的本地或云端选择，两种方式的设置分别保留。
+顶部的**使用 LiveTranslate 独立转写与翻译**开关启用该模式；下方的**使用本地模型 Hy-SimulMT**开关选择本地模型，关闭时使用云端服务。升级后恢复原来的本地或云端选择，两种方式的设置分别保留。
 
-#### 云端 Qwen
+#### 云端服务
 
 在**设置 → LiveTranslate**关闭本地模型开关，填写专用 API Key，选择目标语言，点击**保存**和**测试连接**，然后开启主开关。返回主窗口选择音源并开始转写，无需下载识别或翻译模型。
 
 - 内置四个云端服务：Qwen LiveTranslate、Gemini Live、Seed-LiveInterpret 2.0 和极速档 Soniox（定稿约 0.3 秒，只提供字幕，不支持译音）。每张服务卡片标注档位、延迟、适用网络和译音能力，提供「查看对接指南」和「复制给 AI 的提示词」（按界面语言生成，不含密钥）。各服务的开通步骤、需要填写的项目和协议要点见 [docs/PROVIDERS.md](docs/PROVIDERS.md)。
-
 - Qwen 预设模型为 `qwen3.8-livetranslate-flash-realtime`；默认地址为 `wss://maas.qianwenaiapi.com/api-ws/v1/realtime`。也可填写账户对应的工作空间 WSS 地址，例如 `wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime`；密钥须与地址所属区域和工作空间匹配。
 - 点「新建」填写名称、WSS 地址和模型 ID。服务需兼容 Qwen LiveTranslate 3.8。可在同一地址保存多个模型，共用该地址的密钥。点击「保存」后可在「服务配置」中直接切换。测试草稿会等待服务确认语言、输出方式和译音格式。
 - 「断句和上行音频」可选静音检测或说话人检测。默认使用 PCM16 单声道 16 kHz，静音阈值 0.5、时长 1000 毫秒。运行 `PROBE_PROFILE="配置名称" PROBE_SESSION=1 scripts/probe_livetranslate.sh` 可以用该配置测量握手和字幕延迟。也可从此处复制配置到 JSON 文件，使用 `PROBE_CONFIG=文件路径` 运行同一探针。
@@ -170,30 +136,38 @@ Targets are Simplified Chinese, Traditional Chinese, English, Japanese, Korean, 
 - 只有打包的推理程序通过双向各至少 10 分钟的真机实时验证、底噪、CLI 对照、上下文切换和尾句恢复验证时，本地开关才可用；否则设置页显示不可用原因。
 - 麦克风、系统声音和音频文件共用现有采集与双语字幕界面。文字边生成边显示，并按句合并成一行。停止后处理尾句；关闭开关、卸载或退出应用会释放本地推理进程。异常时保留收到的文字并提示未完成内容，不自动转到云端。
 - 「播放译音」默认关闭。开启后由已安装的 macOS 系统语音朗读已确认的译文，积压时自动加快语速，支持音量、播放时机及逐段重播；不提供音色克隆，不另行加载 TTS 模型。声音问题不影响字幕。本地模式的语言和译音设置修改后立即保存。
-- 本地推理、字幕和系统译音不访问云端，也不保存录音；定稿文字按下文[隐私](#privacy--隐私)说明保存在本机。首次下载权重需要联网。
+- 本地推理、字幕和系统译音不访问云端，也不保存录音；定稿文字按下文[隐私](#隐私)说明保存在本机。首次下载权重需要联网。
 
 构建步骤、固定版本、验证门槛及已知限制见 [Hy-SimulMT 开发与验证说明](docs/HY-SIMULMT.md)。硬件是否能持续实时运行，以该机器的实测报告为准。
 
-## Privacy / 隐私
+## 隐私
 
-| Activity / 操作 | Data location / 数据位置 |
+| 操作 | 数据位置 |
 | --- | --- |
-| Local transcription & translation / 本地转写与翻译 | Runs locally; audio is not uploaded / 在本机运行，不上传音频 |
-| API transcription / API 识别 | Sends speech segments; OpenAI mode also sends provisional previews / 将语音片段发送给所选服务；OpenAI 模式也发送临时预览 |
-| Model download / 模型下载 | Downloads selected model weights / 下载所选模型权重 |
-| API live translation / API 实时翻译 | Sends finalized text only—not audio or preview text / 仅发送定稿文本，不发送音频或预览文字 |
-| Cloud LiveTranslate / 云端 LiveTranslate | Sends the selected audio stream for cloud transcription and translation; does not save recordings / 将所选音频流发送至云端转写翻译，不保存录音 |
-| Local Hy-SimulMT / 本地 Hy-SimulMT | Local helper and system speech synthesis; no upload or recording persistence / 本地辅助进程与系统语音合成，不上传或保存录音 |
-| AI prompt / AI 提问 | Sends the text in the prompt panel and the requested task / 发送提问面板中的文字及任务 |
-| Session history / 会话记录 | Finalized source text and translations are saved per session on this Mac in `~/Library/Application Support/LocalRecorder/sessions/` (on by default; turn off in Settings → 会话记录); never uploaded / 定稿的原文和译文按会话保存在本机上述目录（默认开启，可在设置 → 会话记录关闭），不会上传 |
-| Credentials / 凭据 | API keys are stored on this Mac in `~/Library/Application Support/LocalRecorder/APIKeys/keys.json` (folder `0700`, file `0600`, readable only by your user account); they are sent only to the service they belong to, never logged or uploaded elsewhere. Keys saved in the login Keychain by earlier versions move there the first time each is needed (macOS may ask once; if you deny, enter the key again). LiveTranslate configuration lives in app preferences; other profile metadata lives in `~/Library/Application Support/LocalRecorder/` / 密钥保存在本机 `~/Library/Application Support/LocalRecorder/APIKeys/keys.json`（目录 `0700`、文件 `0600`，仅当前用户可读），只发送给对应服务，不写日志、不另行上传。旧版本存入登录钥匙串的密钥会在首次使用时迁移到该文件（macOS 可能询问一次；拒绝后重新填写即可）。LiveTranslate 配置保存在应用偏好设置，其他配置元数据位于上述目录 |
+| 本地转写与翻译 | 在本机运行，不上传音频 |
+| API 识别 | 将语音片段发送给所选服务；OpenAI 模式也发送临时预览 |
+| 模型下载 | 下载所选模型权重 |
+| API 实时翻译 | 仅发送定稿文本，不发送音频或预览文字 |
+| 云端 LiveTranslate | 将所选音频流发送至云端转写翻译，不保存录音 |
+| 本地 Hy-SimulMT | 本地辅助进程与系统语音合成，不上传或保存录音 |
+| AI 提问 | 发送提问面板中的文字及任务 |
+| 会话记录 | 定稿的原文和译文按会话保存在本机 `~/Library/Application Support/LocalRecorder/sessions/`（默认开启，可在设置 → 会话记录关闭），不会上传 |
+| 凭据 | 密钥保存在本机 `~/Library/Application Support/LocalRecorder/APIKeys/keys.json`（目录 `0700`、文件 `0600`，仅当前用户可读），只发送给对应服务，不写日志、不另行上传。旧版本存入登录钥匙串的密钥会在首次使用时迁移到该文件（macOS 可能询问一次；拒绝后重新填写即可）。LiveTranslate 配置保存在应用偏好设置，其他配置元数据位于 `~/Library/Application Support/LocalRecorder/` |
 
-The app never saves recordings, translated speech, or text that is still being recognized. Finalized transcripts and translations are kept on this Mac per session unless you turn off **保存会话记录**; with it off nothing is written, and earlier sessions can still be read, exported, or deleted. Sessions are never uploaded. System-audio capture uses macOS screen-and-system-audio permission but does not save screen images.
 应用从不保存录音、译音或识别中的文字。定稿的原文和译文默认按会话保存在本机；关闭「保存会话记录」后不再写盘，已有会话仍可查看、导出和删除。会话内容从不上传。系统声音采集需要 macOS 的屏幕与系统音频录制权限，但不会保存屏幕画面。
 
-## Development / 开发与测试
+## Windows 版（预览）
 
-Model-free tests (local mock servers need only the system `python3`):
+`windows/` 中是独立的 C#/.NET 移植，原有 Swift/macOS 源码保持独立：
+
+- **x64 0.6.1 预览版**：Windows 11，CPU / NVIDIA CUDA；本地 Qwen3-ASR / Whisper、本地翻译、AI 提问及千问 LiveTranslate 译音。模型和 CUDA 运行库首次使用时单独下载。
+- **x86 0.5.0 兼容版**：Windows 10 1809 及以上，Whisper CPU 本地识别。
+
+Windows 版目前落后于 macOS / Android：多服务 LiveTranslate、会话记录、对话模式等尚未移植，也还没有进入统一发布，计划见 [#74](https://github.com/IMMIEMIE/Recorder/issues/74)。构建、使用和验证详情见 [windows/README.md](windows/README.md)，修复与迁移计划见 [windows/FIX-MIGRATION-PLAN.md](windows/FIX-MIGRATION-PLAN.md)。
+
+## 开发与测试
+
+无模型测试（本地模拟服务只需要系统自带的 `python3`）：
 
 ```bash
 ./scripts/test_backend.sh
@@ -208,22 +182,18 @@ Model-free tests (local mock servers need only the system `python3`):
 ./scripts/test_hy_livetranslate.sh
 ```
 
-Model-dependent verification requires cached weights under `models/` and Metal access:
+依赖模型的验证需要 `models/` 下已缓存的权重和 Metal 访问权限：
 
 ```bash
-./scripts/verify_inprocess.sh            # per-model checks + paced real-time pipeline, reports in docs/
+./scripts/verify_inprocess.sh            # 单模型检查 + 按实时节奏的完整流水线，报告写入 docs/
 ```
-
-Synthetic samples and local test servers are regression checks, not guarantees of recognition quality in every real-world environment. Read [docs/SMART-ENDPOINTS.md](docs/SMART-ENDPOINTS.md) and [docs/VALIDATION.md](docs/VALIDATION.md) for measurements and limitations.
 
 合成样本和本地测试服务适合回归检查，但不代表所有真实环境下的识别质量。测试结果与限制请参阅 [docs/SMART-ENDPOINTS.md](docs/SMART-ENDPOINTS.md) 和 [docs/VALIDATION.md](docs/VALIDATION.md)。
 
-## Contributing / 参与贡献
+## 参与贡献
 
-Issues and pull requests are welcome. Keep changes focused, include tests when practical, and do not commit model weights, virtual environments, or API credentials.
 欢迎提交 Issue 和 Pull Request。请保持改动聚焦；尽可能附带测试；不要提交模型权重、虚拟环境或 API 凭据。
 
-## License / 许可证
+## 许可证
 
-Licensed under the [Apache License 2.0](LICENSE).
 本项目采用 [Apache License 2.0](LICENSE) 开源。
