@@ -52,7 +52,6 @@ enum SubtitleStyle {
     static let displayModeKey = "subtitle.displayMode"
     static let autoShowSystemKey = "subtitle.autoShowOnSystemAudio"
     static let hideInScreenShareKey = "subtitle.hideInScreenShare"
-    static let linesKey = "subtitle.maxLines"
     static let anchorXKey = "subtitle.anchorX"
     static let anchorYKey = "subtitle.anchorY"
     static let frameXKey = "subtitle.frame.x"
@@ -83,19 +82,21 @@ struct SubtitlePreferences: Equatable {
     }
 
     static func clampFontSize(_ value: Double) -> Double {
-        min(SubtitleStyle.maxFontSize, max(SubtitleStyle.minFontSize, value))
+        guard value.isFinite else { return SubtitleStyle.defaultFontSize }
+        return min(SubtitleStyle.maxFontSize, max(SubtitleStyle.minFontSize, value))
     }
 
     static func clampOpacity(_ value: Double) -> Double {
-        min(1.0, max(0.0, value))
+        guard value.isFinite else { return SubtitleStyle.defaultOpacity }
+        return min(1.0, max(0.0, value))
     }
 
     static func load(from defaults: UserDefaults = .standard) -> SubtitlePreferences {
         var prefs = SubtitlePreferences()
-        if let rawSize = defaults.object(forKey: SubtitleStyle.fontSizeKey) as? Double {
+        if let rawSize = defaults.object(forKey: SubtitleStyle.fontSizeKey) as? Double, rawSize.isFinite {
             prefs.fontSize = clampFontSize(rawSize)
         }
-        if let rawOpacity = defaults.object(forKey: SubtitleStyle.opacityKey) as? Double {
+        if let rawOpacity = defaults.object(forKey: SubtitleStyle.opacityKey) as? Double, rawOpacity.isFinite {
             prefs.backgroundOpacity = clampOpacity(rawOpacity)
         }
         if let rawBackdrop = defaults.string(forKey: SubtitleStyle.backdropStyleKey),
@@ -120,13 +121,15 @@ struct SubtitlePreferences: Equatable {
            let y = defaults.object(forKey: SubtitleStyle.frameYKey) as? Double,
            let w = defaults.object(forKey: SubtitleStyle.frameWidthKey) as? Double,
            let h = defaults.object(forKey: SubtitleStyle.frameHeightKey) as? Double,
+           x.isFinite, y.isFinite, w.isFinite, h.isFinite,
            w >= Double(SubtitleFrameGeometry.minSize.width),
            h >= Double(SubtitleFrameGeometry.minSize.height) {
             prefs.frame = CGRect(x: x, y: y, width: w, height: h)
         } else if let anchorX = defaults.object(forKey: SubtitleStyle.anchorXKey) as? Double,
-                  let anchorY = defaults.object(forKey: SubtitleStyle.anchorYKey) as? Double {
+                  let anchorY = defaults.object(forKey: SubtitleStyle.anchorYKey) as? Double,
+                  anchorX.isFinite, anchorY.isFinite {
             let defaultWidth: CGFloat = 620
-            let defaultHeight: CGFloat = 168
+            let defaultHeight: CGFloat = SubtitleFrameGeometry.defaultHeight
             prefs.frame = CGRect(
                 x: CGFloat(anchorX) - defaultWidth / 2,
                 y: CGFloat(anchorY),
@@ -147,7 +150,9 @@ struct SubtitlePreferences: Equatable {
         // Sync legacy keys so older versions remain compatible.
         defaults.set(displayMode != .sourceOnly, forKey: SubtitleStyle.translationKey)
         defaults.set(backdropStyle == .textOnly ? "text" : "box", forKey: SubtitleStyle.backgroundKey)
-        if let frame {
+        if let frame,
+           frame.origin.x.isFinite, frame.origin.y.isFinite,
+           frame.size.width.isFinite, frame.size.height.isFinite {
             defaults.set(Double(frame.origin.x), forKey: SubtitleStyle.frameXKey)
             defaults.set(Double(frame.origin.y), forKey: SubtitleStyle.frameYKey)
             defaults.set(Double(frame.size.width), forKey: SubtitleStyle.frameWidthKey)
@@ -198,7 +203,7 @@ enum SubtitleFrameGeometry {
         point: CGPoint,
         in bounds: CGRect,
         edgeThickness: CGFloat = 8,
-        cornerThickness: CGFloat = 15
+        cornerThickness: CGFloat = 14
     ) -> SubtitleResizeEdge {
         guard bounds.contains(point) else { return [] }
         let distLeft = point.x - bounds.minX
@@ -206,7 +211,6 @@ enum SubtitleFrameGeometry {
         let distBottom = point.y - bounds.minY
         let distTop = bounds.maxY - point.y
 
-        // Corner zones have slightly wider hit targets for ergonomic diagonal dragging.
         let nearLeftCorner = distLeft <= cornerThickness
         let nearRightCorner = distRight <= cornerThickness
         let nearBottomCorner = distBottom <= cornerThickness
@@ -294,13 +298,22 @@ enum SubtitleFrameGeometry {
             targetScreen = bestScreen ?? fallback
         }
 
-        let maxW = max(minSize.width, targetScreen.width)
-        let maxH = max(minSize.height, targetScreen.height)
-        let width = min(maxW, max(minSize.width, frame.width))
-        let height = min(maxH, max(minSize.height, frame.height))
+        let effectiveMinW = min(minSize.width, max(1, targetScreen.width))
+        let effectiveMinH = min(minSize.height, max(1, targetScreen.height))
+        let maxW = max(effectiveMinW, targetScreen.width)
+        let maxH = max(effectiveMinH, targetScreen.height)
+        let width = min(maxW, max(effectiveMinW, frame.width))
+        let height = min(maxH, max(effectiveMinH, frame.height))
         let x = max(targetScreen.minX, min(frame.minX, targetScreen.maxX - width))
         let y = max(targetScreen.minY, min(frame.minY, targetScreen.maxY - height))
         return CGRect(x: x.rounded(), y: y.rounded(), width: width.rounded(), height: height.rounded())
+    }
+
+    /// Smooth top text padding that increases monotonically from 12 pt at minHeight (92 pt) to 36 pt,
+    /// avoiding abrupt jumps when dragging height.
+    static func topTextPadding(forPanelHeight height: CGFloat) -> CGFloat {
+        let extra = max(0, height - minSize.height)
+        return min(36, (12 + extra * 0.45).rounded())
     }
 }
 
@@ -327,67 +340,74 @@ struct SubtitleContentSnapshot: Equatable {
     }
 }
 
-/// Selects the previous + current subtitle entries for the active display mode.
+/// Selects the previous + current subtitle entries for the active display mode in O(1) reverse scan.
 enum SubtitleContentBuilder {
     static func build(
         rows: [SubtitleRowInput],
         partial: String,
         displayMode: SubtitleDisplayMode
     ) -> SubtitleContentSnapshot {
+        build(count: rows.count, rowAt: { rows[$0] }, partial: partial, displayMode: displayMode)
+    }
+
+    /// Reverse-scans rows lazily and stops as soon as the needed recent entries (1 or 2) are found.
+    static func build(
+        count: Int,
+        rowAt: (Int) -> SubtitleRowInput,
+        partial: String,
+        displayMode: SubtitleDisplayMode
+    ) -> SubtitleContentSnapshot {
         let cleanPartial = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+        let usesPartial = !cleanPartial.isEmpty && displayMode != .translationOnly
+        let neededFromRows = usesPartial ? 1 : 2
 
-        switch displayMode {
-        case .bilingual:
-            let meaningful = rows.compactMap { row -> SubtitleDisplayEntry? in
-                guard !row.isBreak else { return nil }
-                let src = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let trans = row.translation.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !src.isEmpty || !trans.isEmpty else { return nil }
-                return SubtitleDisplayEntry(source: src, translation: trans)
-            }
-            if !cleanPartial.isEmpty {
-                return SubtitleContentSnapshot(
-                    previous: meaningful.last,
-                    current: SubtitleDisplayEntry(source: cleanPartial, translation: "")
-                )
-            }
-            let current = meaningful.last
-            let previous = meaningful.count >= 2 ? meaningful[meaningful.count - 2] : nil
-            return SubtitleContentSnapshot(previous: previous, current: current)
+        var latestReversed: [SubtitleDisplayEntry] = []
+        latestReversed.reserveCapacity(neededFromRows)
 
-        case .sourceOnly:
-            let meaningful = rows.compactMap { row -> SubtitleDisplayEntry? in
-                guard !row.isBreak else { return nil }
-                let src = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !src.isEmpty else { return nil }
-                return SubtitleDisplayEntry(source: src, translation: "")
+        if count > 0 {
+            var index = count - 1
+            while index >= 0 && latestReversed.count < neededFromRows {
+                let row = rowAt(index)
+                index -= 1
+                guard !row.isBreak else { continue }
+                switch displayMode {
+                case .bilingual:
+                    let src = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trans = row.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !src.isEmpty || !trans.isEmpty {
+                        latestReversed.append(SubtitleDisplayEntry(source: src, translation: trans))
+                    }
+                case .sourceOnly:
+                    let src = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !src.isEmpty {
+                        latestReversed.append(SubtitleDisplayEntry(source: src, translation: ""))
+                    }
+                case .translationOnly:
+                    let trans = row.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trans.isEmpty {
+                        latestReversed.append(SubtitleDisplayEntry(source: "", translation: trans))
+                    }
+                }
             }
-            if !cleanPartial.isEmpty {
-                return SubtitleContentSnapshot(
-                    previous: meaningful.last,
-                    current: SubtitleDisplayEntry(source: cleanPartial, translation: "")
-                )
-            }
-            let current = meaningful.last
-            let previous = meaningful.count >= 2 ? meaningful[meaningful.count - 2] : nil
-            return SubtitleContentSnapshot(previous: previous, current: current)
-
-        case .translationOnly:
-            let meaningful = rows.compactMap { row -> SubtitleDisplayEntry? in
-                guard !row.isBreak else { return nil }
-                let trans = row.translation.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trans.isEmpty else { return nil }
-                return SubtitleDisplayEntry(source: "", translation: trans)
-            }
-            let current = meaningful.last
-            let previous = meaningful.count >= 2 ? meaningful[meaningful.count - 2] : nil
-            return SubtitleContentSnapshot(previous: previous, current: current)
         }
+
+        if usesPartial {
+            return SubtitleContentSnapshot(
+                previous: latestReversed.first,
+                current: SubtitleDisplayEntry(source: cleanPartial, translation: "")
+            )
+        }
+        let current = latestReversed.first
+        let previous = latestReversed.count >= 2 ? latestReversed[1] : nil
+        return SubtitleContentSnapshot(previous: previous, current: current)
     }
 }
 
 /// CoreText line wrapper and vertical height-driven line allocator for live subtitles.
 enum SubtitleLayout {
+    static let lineGap: CGFloat = 2
+    static let entryGap: CGFloat = 6
+
     struct StyledLine: Equatable {
         enum Role: Equatable {
             case previousSource
@@ -395,6 +415,10 @@ enum SubtitleLayout {
             case currentSource
             case currentTranslation
             case placeholder
+
+            var isPrevious: Bool {
+                self == .previousSource || self == .previousTranslation
+            }
         }
 
         let text: String
@@ -411,10 +435,13 @@ enum SubtitleLayout {
         let limit: Int
     }
 
+    private static let cacheLock = NSLock()
     private static var cache: [CacheKey: [String]] = [:]
 
-    static func lineHeight(for fontSize: Double) -> CGFloat {
-        ceil(CGFloat(fontSize) * 1.34)
+    static func lineHeight(for fontSize: Double, weight: NSFont.Weight = .medium) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: CGFloat(fontSize), weight: weight) as CTFont
+        let metricsHeight = ceil(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font) + 4)
+        return max(ceil(CGFloat(fontSize) * 1.42), metricsHeight)
     }
 
     /// Wraps `raw` with CoreText and keeps the newest `lines` lines (tail window) so newly streamed words never clip out.
@@ -436,7 +463,13 @@ enum SubtitleLayout {
             widthInt: Int(safeWidth.rounded()),
             limit: limit
         )
-        if let cached = cache[key] { return cached }
+
+        cacheLock.lock()
+        if let cached = cache[key] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
 
         let font = NSFont.systemFont(ofSize: CGFloat(fontSize), weight: weight)
         let attributed = NSAttributedString(string: text, attributes: [.font: font])
@@ -450,8 +483,11 @@ enum SubtitleLayout {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }.filter { !$0.isEmpty }
         let result = wrapped.isEmpty ? [text] : Array(wrapped.suffix(limit))
+
+        cacheLock.lock()
         if cache.count > 64 { cache.removeAll() }
         cache[key] = result
+        cacheLock.unlock()
         return result
     }
 
@@ -475,59 +511,64 @@ enum SubtitleLayout {
         width: CGFloat,
         availableHeight: CGFloat
     ) -> [StyledLine] {
-        let safeHeight = max(lineHeight(for: fontSize), availableHeight)
-        if snapshot.isEmpty {
-            let phSize = max(13, fontSize * 0.78)
-            let phLineHeight = lineHeight(for: phSize)
-            let maxLines = max(1, Int(floor(safeHeight / phLineHeight)))
-            return tail(of: placeholder, fontSize: phSize, weight: .regular, width: width, lines: maxLines)
-                .map { StyledLine(text: $0, role: .placeholder, fontSize: phSize, lineHeight: phLineHeight) }
-        }
-
         let currentSourceSize = fontSize
         let currentTranslationSize = max(13, fontSize * SubtitleStyle.translationScale)
         let previousSourceSize = max(12, fontSize * SubtitleStyle.previousScale)
         let previousTranslationSize = max(12, currentTranslationSize * SubtitleStyle.previousScale)
 
-        let curSrcLH = lineHeight(for: currentSourceSize)
-        let curTransLH = lineHeight(for: currentTranslationSize)
-        let prevSrcLH = lineHeight(for: previousSourceSize)
-        let prevTransLH = lineHeight(for: previousTranslationSize)
+        let curSrcLH = lineHeight(for: currentSourceSize, weight: .medium)
+        let curTransLH = lineHeight(for: currentTranslationSize, weight: .semibold)
+        let prevSrcLH = lineHeight(for: previousSourceSize, weight: .regular)
+        let prevTransLH = lineHeight(for: previousTranslationSize, weight: .medium)
 
-        let lineGap: CGFloat = 2
-        let entryGap: CGFloat = 8
+        let safeHeight = max(min(curSrcLH, curTransLH), availableHeight)
+
+        if snapshot.isEmpty {
+            let phSize = max(13, fontSize * 0.78)
+            let phLineHeight = lineHeight(for: phSize, weight: .regular)
+            let maxLines = max(1, Int(floor((safeHeight + lineGap) / (phLineHeight + lineGap))))
+            return tail(of: placeholder, fontSize: phSize, weight: .regular, width: width, lines: maxLines)
+                .map { StyledLine(text: $0, role: .placeholder, fontSize: phSize, lineHeight: phLineHeight) }
+        }
 
         var currentLines: [StyledLine] = []
-        var usedHeight: CGFloat = 0
 
         if let cur = snapshot.current {
             let hasSrc = !cur.source.isEmpty
             let hasTrans = !cur.translation.isEmpty
 
             if hasSrc && hasTrans {
-                // Split vertical budget between source and translation, ensuring at least 1 line each when possible.
                 let allSrc = tail(of: cur.source, fontSize: currentSourceSize, weight: .medium, width: width, lines: 12)
                 let allTrans = tail(of: cur.translation, fontSize: currentTranslationSize, weight: .semibold, width: width, lines: 12)
 
                 let maxTotalBudget = safeHeight
-                // Reserve at least 1 line of translation if it fits, then balance remaining room.
-                let minTransHeight = curTransLH
-                let minSrcHeight = curSrcLH
-                if minSrcHeight + minTransHeight + lineGap <= maxTotalBudget {
+                if curSrcLH + curTransLH + lineGap <= maxTotalBudget {
                     let desiredSrcH = CGFloat(allSrc.count) * curSrcLH + CGFloat(max(0, allSrc.count - 1)) * lineGap
                     let desiredTransH = CGFloat(allTrans.count) * curTransLH + CGFloat(max(0, allTrans.count - 1)) * lineGap
 
-                    let transBudget: CGFloat
                     let srcBudget: CGFloat
+                    let transBudget: CGFloat
                     if desiredSrcH + desiredTransH + lineGap <= maxTotalBudget {
                         srcBudget = desiredSrcH
                         transBudget = desiredTransH
                     } else {
-                        // Give translation slightly more room (55%) since it's often the user's primary reading target.
-                        let halfTrans = max(minTransHeight, (maxTotalBudget - lineGap) * 0.55)
-                        transBudget = min(desiredTransH, halfTrans)
-                        srcBudget = max(minSrcHeight, maxTotalBudget - lineGap - transBudget)
+                        // Start with 55% translation / 45% source, then flow any unused height to the longer lane.
+                        let available = maxTotalBudget - lineGap
+                        let baseTrans = max(curTransLH, available * 0.55)
+                        let baseSrc = max(curSrcLH, available - baseTrans)
+
+                        if desiredSrcH < baseSrc {
+                            srcBudget = max(curSrcLH, desiredSrcH)
+                            transBudget = min(desiredTransH, max(curTransLH, available - srcBudget))
+                        } else if desiredTransH < baseTrans {
+                            transBudget = max(curTransLH, desiredTransH)
+                            srcBudget = min(desiredSrcH, max(curSrcLH, available - transBudget))
+                        } else {
+                            transBudget = baseTrans
+                            srcBudget = baseSrc
+                        }
                     }
+
                     let srcCount = max(1, Int(floor((srcBudget + lineGap) / (curSrcLH + lineGap))))
                     let transCount = max(1, Int(floor((transBudget + lineGap) / (curTransLH + lineGap))))
                     let keptSrc = Array(allSrc.suffix(srcCount))
@@ -539,7 +580,6 @@ enum SubtitleLayout {
                         StyledLine(text: $0, role: .currentTranslation, fontSize: currentTranslationSize, lineHeight: curTransLH)
                     })
                 } else {
-                    // Extremely tight height: show newest line of translation (or source).
                     if let lastTrans = allTrans.last {
                         currentLines.append(StyledLine(text: lastTrans, role: .currentTranslation, fontSize: currentTranslationSize, lineHeight: curTransLH))
                     } else if let lastSrc = allSrc.last {
@@ -561,7 +601,7 @@ enum SubtitleLayout {
             }
         }
 
-        usedHeight = totalHeight(of: currentLines, lineGap: lineGap)
+        let usedHeight = blockHeight(of: currentLines)
 
         // Fill remaining vertical room above current entry with the previous entry (dimmed) so transitions feel smooth.
         var previousLines: [StyledLine] = []
@@ -572,14 +612,14 @@ enum SubtitleLayout {
                 var prevTransLines: [StyledLine] = []
                 var prevSrcLines: [StyledLine] = []
 
-                // Prefer previous translation first when bilingual, since it directly bridges into current speech.
                 if !prev.translation.isEmpty && budget >= prevTransLH {
                     let cap = min(2, max(1, Int(floor((budget + lineGap) / (prevTransLH + lineGap)))))
                     let wrapped = tail(of: prev.translation, fontSize: previousTranslationSize, weight: .medium, width: width, lines: cap)
                     prevTransLines = wrapped.map {
                         StyledLine(text: $0, role: .previousTranslation, fontSize: previousTranslationSize, lineHeight: prevTransLH)
                     }
-                    budget -= totalHeight(of: prevTransLines, lineGap: lineGap) + (prevTransLines.isEmpty ? 0 : lineGap)
+                    let used = blockHeight(of: prevTransLines)
+                    budget -= used + (prevTransLines.isEmpty ? 0 : lineGap)
                 }
 
                 if !prev.source.isEmpty && budget >= prevSrcLH {
@@ -598,9 +638,17 @@ enum SubtitleLayout {
         return previousLines + currentLines
     }
 
-    static func totalHeight(of lines: [StyledLine], lineGap: CGFloat) -> CGFloat {
+    static func blockHeight(of lines: [StyledLine]) -> CGFloat {
         guard !lines.isEmpty else { return 0 }
-        let sum = lines.reduce(CGFloat(0)) { $0 + $1.lineHeight }
-        return sum + CGFloat(max(0, lines.count - 1)) * lineGap
+        var total: CGFloat = 0
+        for (idx, line) in lines.enumerated() {
+            total += line.lineHeight
+            if idx + 1 < lines.count {
+                let next = lines[idx + 1]
+                let transitionsEntry = line.role.isPrevious && !next.role.isPrevious
+                total += transitionsEntry ? entryGap : lineGap
+            }
+        }
+        return total
     }
 }

@@ -24,6 +24,7 @@ Tests (no models; mock servers need only the system `python3`):
 ./scripts/test_ai.sh             # AI client + API translation queue, against tests/mock_ai_server.py
 ./scripts/test_api_keys.sh       # APIKeyStore file store, cache and one-time legacy Keychain migration (temp dirs, fake Keychain)
 ./scripts/test_audio.sh          # file/system audio input conversion, EOF, stop/restart (no capture permissions needed)
+./scripts/test_subtitle.sh       # SubtitlePreferences/migration, 8-way resize geometry, O(1) content builder and CoreText layout
 ./scripts/test_streaming_asr.sh  # streaming ASR WSS client, against tests/mock_streaming_asr_server.py
 ./scripts/test_livetranslate.sh  # LiveTranslate client + AppModel (incl. session saving), against tests/mock_livetranslate_server.py (+ the Gemini, volc-ast and Soniox mocks)
 ./scripts/test_sessions.sh       # session file v1, store and TXT/Markdown export, byte for byte against tests/fixtures/session_export/

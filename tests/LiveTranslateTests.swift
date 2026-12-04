@@ -2175,7 +2175,18 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         app.setSubtitleAutoShowOnSystemAudio(true)
         app.autoOpenSubtitleIfNeeded(for: .systemMix)
         try check(app.subtitleMode, "systemMix auto-opens floating subtitle when enabled")
-        print("PASS: AppModel system audio floating subtitle linkage, persistence and click-through lock reset")
+
+        // LiveTranslate profile-switch continuation must not reopen a subtitle the user closed.
+        app.setSubtitleMode(false)
+        app.autoOpenSubtitleIfNeeded(for: .system, continuingAfterProfileSwitch: true)
+        try check(!app.subtitleMode, "continuingAfterProfileSwitch suppresses auto-reopening closed subtitle")
+
+        // openMainWindow invokes the registered SwiftUI scene opener even when no main window is open.
+        var reopenCount = 0
+        app.openMainWindowAction = { reopenCount += 1 }
+        app.openMainWindow()
+        try check(reopenCount == 1, "openMainWindow invokes registered scene opener")
+        print("PASS: AppModel system audio floating subtitle linkage, continuation guard, main-window reopen and lock reset")
     }
 }
 
