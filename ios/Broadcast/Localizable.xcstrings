@@ -1,0 +1,64 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "broadcast_session_ended": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时翻译已停止。如需重新开始，请打开声笺。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "即時翻譯已停止。如需重新開始，請打開聲箋。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live translation has stopped. Open Shengjian to start again."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La traduction en direct s’est arrêtée. Ouvrez Shengjian pour la relancer."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La traducción en vivo se detuvo. Abre Shengjian para volver a iniciarla."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Live-Übersetzung wurde beendet. Öffne Shengjian, um sie neu zu starten."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リアルタイム翻訳が停止しました。再開するには声笺を開いてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실시간 번역이 중지되었습니다. 다시 시작하려면 Shengjian을 여세요."
+          }
+        },
+        "ta": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "நேரலை மொழிபெயர்ப்பு நிறுத்தப்பட்டது. மீண்டும் தொடங்க Shengjian ஐத் திறக்கவும்."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

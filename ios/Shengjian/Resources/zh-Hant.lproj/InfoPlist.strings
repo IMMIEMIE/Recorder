@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "聲箋";
+"NSMicrophoneUsageDescription" = "語音翻譯會將語音傳送至所選服務。聲箋不儲存錄音。";
+"NSScreenCaptureUsageDescription" = "僅將你授權的系統音訊傳送至翻譯服務，不會儲存或上傳畫面。";
+"NSCameraUsageDescription" = "拍照並在裝置上辨識要翻譯的文字。";
+"NSPhotoLibraryAddUsageDescription" = "將你選擇儲存的翻譯圖片加入照片圖庫。";

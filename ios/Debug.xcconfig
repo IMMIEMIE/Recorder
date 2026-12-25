@@ -1,0 +1,2 @@
+// Local device signing is optional and applies only to Debug builds.
+#include? "Config/Signing.local.xcconfig"
