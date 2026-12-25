@@ -1,5 +1,6 @@
 "CFBundleDisplayName" = "Shengjian";
-"NSMicrophoneUsageDescription" = "音声翻訳では選択したサービスに音声を送信します。録音は保存しません。";
+"NSMicrophoneUsageDescription" = "音声翻訳では選択したサービスに音声を送信します。Apple Watch での会話は iPhone 上での翻訳も選べます。録音は保存しません。";
 "NSScreenCaptureUsageDescription" = "許可した音声のみを翻訳サービスに送信します。画面の保存や送信は行いません。";
 "NSCameraUsageDescription" = "翻訳する文字を撮影し、このデバイス上で認識します。";
 "NSPhotoLibraryAddUsageDescription" = "保存するように選んだ翻訳済みの画像を写真ライブラリに追加します。";
+"NSSpeechRecognitionUsageDescription" = "Apple Watch での会話を端末上で翻訳する場合、この iPhone で双方の音声を認識して文字に起こします。";

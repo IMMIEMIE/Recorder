@@ -1,0 +1,2 @@
+"CFBundleDisplayName" = "Shengjian";
+"NSMicrophoneUsageDescription" = "タップして話すと音声がペアリング済みのiPhoneに送信されます。クラウド翻訳では、iPhoneが選択したサービスに音声を転送します。画面が消えても録音は続きます。停止をタップすると終了します。";

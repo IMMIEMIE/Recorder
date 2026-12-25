@@ -1,0 +1,13 @@
+{
+  "fill": { "automatic-gradient": "extended-srgb:0.142,0.431,0.380,1.000" },
+  "groups": [
+    {
+      "layers": [
+        { "image-name": "Paper.svg", "name": "纸笺声波", "glass": true }
+      ],
+      "shadow": { "kind": "neutral", "opacity": 0.5 },
+      "translucency": { "enabled": true, "value": 0.45 }
+    }
+  ],
+  "supported-platforms": { "circles": ["watchOS"] }
+}

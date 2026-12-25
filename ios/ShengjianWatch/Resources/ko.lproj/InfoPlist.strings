@@ -1,0 +1,2 @@
+"CFBundleDisplayName" = "Shengjian";
+"NSMicrophoneUsageDescription" = "탭하여 말하면 음성이 페어링된 iPhone으로 전송됩니다. 클라우드 번역을 사용하면 iPhone이 선택한 서비스 제공업체에 음성을 보냅니다. 화면이 꺼져도 녹음은 계속됩니다. 중단하려면 정지를 탭하세요.";
