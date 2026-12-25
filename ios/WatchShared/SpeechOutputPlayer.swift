@@ -69,7 +69,7 @@ final class SpeechOutputPlayer {
         }
         if !player.isPlaying {
             #if compiler(>=6.4)
-            if #available(iOS 27, *) { try player.playAudio() }
+            if #available(iOS 27, watchOS 27, *) { try player.playAudio() }
             else { player.play() }
             #else
             player.play()

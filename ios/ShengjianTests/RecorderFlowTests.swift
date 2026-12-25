@@ -13,6 +13,65 @@ final class RecorderFlowTests: XCTestCase {
         }
     }
 
+    func testPairedTurnReadsTheCurrentServiceAndItsOwnKey() async throws {
+        let name = UUID().uuidString.lowercased()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let seedURL = "wss://\(name).invalid/seed"
+        let qwenURL = "wss://\(name).invalid/qwen"
+        defer {
+            for url in [seedURL, qwenURL] {
+                let query = [kSecClass as String: kSecClassGenericPassword,
+                             kSecAttrService as String: Bundle.main.bundleIdentifier!,
+                             kSecAttrAccount as String: "livetranslate:" + url] as [String: Any]
+                SecItemDelete(query as CFDictionary)
+            }
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        var sessions = [FakeLiveSession]()
+        let engine = TranslationEngine(monitorNetwork: false, factory: { profile in
+            let session = FakeLiveSession()
+            session.checkCredential = { key in
+                XCTAssertEqual(key, profile.isVolcAst ? "seed-test" : "qwen-test")
+            }
+            sessions.append(session)
+            return session
+        })
+        let model = RecorderModel(defaults: defaults, store: SessionStore(directory: directory), engine: engine)
+        var config = LiveTranslateConfiguration(endpoint: qwenURL)
+        try model.apply(config, key: "qwen-test")
+        config.catalog.use(.seedLiveInterpret(endpoint: seedURL, resourceID: "test-resource", sourceLanguage: "de"))
+        try model.apply(config, key: "seed-test")
+        model.navigate(.dialogue)
+        model.selectDialogueMode(.watch)
+        let talk = model.watchTalk
+        talk.connection(true)
+        XCTAssertFalse(talk.offline)
+        talk.begin(watch: "zh", phone: "en")
+        XCTAssertEqual(talk.state.serviceName, model.config.profile.name)
+        XCTAssertTrue(sessions.isEmpty)
+        talk.receive(.start(UUID()))
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertEqual(sessions.last?.config?.endpoint, seedURL)
+        XCTAssertEqual(sessions.last?.config?.profile.sourceLanguage, "zh")
+        XCTAssertEqual(sessions.last?.config?.profile.modelID, "test-resource")
+        XCTAssertEqual(sessions.last?.config?.language, "en")
+        XCTAssertEqual(model.config.profile.sourceLanguage, "de")
+        XCTAssertEqual(model.config.language, "zh")
+        XCTAssertThrowsError(try model.apply(LiveTranslateConfiguration()))
+        talk.close()
+        XCTAssertTrue(try XCTUnwrap(sessions.last).cancelled)
+        model.change { $0.catalog.select(id: LiveServiceProfile.qwenDefaultID) }
+        talk.begin(watch: "en", phone: "zh")
+        talk.receive(.start(UUID()))
+        XCTAssertEqual(sessions.count, 2)
+        XCTAssertEqual(sessions.last?.config?.endpoint, qwenURL)
+        XCTAssertEqual(sessions.last?.config?.language, "zh")
+        talk.close()
+        await model.library.waitForIO()
+    }
+
     func testSetupCaptureTailResumeAndExport() async throws {
         let id = UUID().uuidString.lowercased()
         let suite = try XCTUnwrap(UserDefaults(suiteName: id))
@@ -104,6 +163,12 @@ final class RecorderFlowTests: XCTestCase {
         model.navigate(.dialogue)
         XCTAssertTrue(model.dialogue)
         XCTAssertFalse(model.askDialogue)
+        model.selectDialogueMode(.watch)
+        model.start(capture: capture)
+        XCTAssertFalse(model.askDialogue)
+        XCTAssertFalse(model.active)
+        XCTAssertEqual(sessions.count, 2)
+        model.selectDialogueMode(.face)
         model.start(capture: capture)
         XCTAssertTrue(model.askDialogue)
         XCTAssertFalse(model.active)
@@ -117,6 +182,8 @@ final class RecorderFlowTests: XCTestCase {
         let dialogueSessions = sessions.suffix(2)
         dialogueSessions.forEach { $0.onReady?() }
         let liveID = try XCTUnwrap(model.library.recordingID)
+        model.selectDialogueMode(.watch)
+        XCTAssertFalse(model.usesWatch)
         XCTAssertNotEqual(saved.id, liveID)
         model.rootTab = .graph
         XCTAssertEqual(model.tab, .graph)

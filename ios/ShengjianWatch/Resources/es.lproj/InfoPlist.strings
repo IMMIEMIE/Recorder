@@ -1,0 +1,2 @@
+"CFBundleDisplayName" = "Shengjian";
+"NSMicrophoneUsageDescription" = "Al tocar para hablar, se envía el audio al iPhone enlazado. Para traducir en la nube, el iPhone lo reenvía al proveedor elegido. La grabación continúa con la pantalla apagada hasta que toques Detener.";

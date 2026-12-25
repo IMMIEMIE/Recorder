@@ -10,6 +10,7 @@ struct ShengjianApp: App {
     var body: some Scene {
         WindowGroup {
             RootTabs(model: model)
+                .task { model.watchTalk.activate() }
                 .fullScreenCover(isPresented: Binding(get: { !completed }, set: { completed = !$0 })) {
                     WelcomeView { configure in
                         if configure { model.navigate(.settings) }
@@ -22,6 +23,7 @@ struct ShengjianApp: App {
                 .id(language)
                 .onChange(of: phase) { _, value in
                     if value == .background {
+                        model.watchTalk.suspend()
                         model.library.flush()
                         if model.tab == .settings {
                             model.draft.reveal = false
@@ -30,6 +32,8 @@ struct ShengjianApp: App {
                     }
                     if value == .active {
                         model.refreshKeys()
+                        model.watchTalk.activate()
+                        model.watchTalk.resume()
                     }
                 }
         }
@@ -143,7 +147,7 @@ struct VoiceModePicker: View {
         }
         .pickerStyle(.segmented)
         .accessibilityIdentifier("voice.mode")
-        .disabled(model.finishing || model.preparing || model.testing)
+        .disabled(model.finishing || model.preparing || model.testing || model.watchTalk.active)
         .frame(maxWidth: 220)
         .padding(3).glassEffect()
         .padding(.vertical, heightClass == .compact ? 0 : 6)

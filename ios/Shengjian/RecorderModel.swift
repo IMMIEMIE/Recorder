@@ -2,6 +2,7 @@ import AVFoundation
 import SwiftUI
 
 enum Destination: Hashable { case translate, dialogue, graph, history, settings }
+enum DialogueMode { case face, watch }
 
 struct RecorderPreferences: Codable {
     var source = AudioSource.microphone
@@ -58,6 +59,7 @@ final class RecorderModel {
     var configuredHere: Bool { configured.contains(config.profile.id) }
 
     let library: SessionLibrary
+    let watchTalk: PhoneDuo
     let graph = GraphModel()
     let captions = FloatingCaptions()
     private let activity = NowTranslating()
@@ -67,6 +69,11 @@ final class RecorderModel {
     private(set) var live: [LiveRow] = []
     private(set) var status = ""
     private(set) var dialogue = false
+    private(set) var dialogueMode = DialogueMode.face
+    var usesWatch: Bool { dialogue && dialogueMode == .watch }
+    var canSwitchDialogueMode: Bool {
+        dialogue && !active && !testing && !watchTalk.active
+    }
     private(set) var level: Float = 0
     private(set) var playing = false
     private(set) var preparing = false
@@ -95,8 +102,16 @@ final class RecorderModel {
         self.options = RecorderPreferences.load(from: defaults)
         self.config = LiveTranslateConfiguration.load(defaults: defaults)
         self.library = SessionLibrary(store: store, defaults: defaults)
+        self.watchTalk = PhoneDuo(library: library, speech: TurnSpeech(), link: DuoLink(),
+                                  translator: DuoTranslator(), defaults: defaults)
         self.engine = engine ?? TranslationEngine()
         let engine = self.engine
+        watchTalk.makeEngine = { engine.newRecording() }
+        watchTalk.resolveService = { [weak self] in
+            guard let self, !self.active, !self.testing else { throw AIError.message(tr("dialogue_service_locked")) }
+            let current = try self.config.validated(for: self.config.profile)
+            return try DuoService(configuration: current, key: current.credential(), reconnect: self.options.reconnect)
+        }
         _ = ErrorLogStore.shared
         if !audio.supportsSystemAudio { options.source = .microphone }
         refreshKeys()
@@ -153,14 +168,21 @@ final class RecorderModel {
         else { navigate(.translate) }
     }
 
+    func selectDialogueMode(_ mode: DialogueMode) {
+        guard canSwitchDialogueMode, mode != dialogueMode else { return }
+        if mode == .watch { stopPlayback() }
+        dialogueMode = mode
+    }
+
     func acknowledgeDialogue(capture: Capture? = nil) {
-        guard tab == .dialogue || tab == .translate else { return }
+        guard !usesWatch, tab == .dialogue || tab == .translate else { return }
         defaults.set(true, forKey: "dialogue.acknowledged")
         if dialogue { start(capture: capture ?? audio.start) }
         else { navigate(.dialogue) }
     }
 
     func navigate(_ destination: Destination) {
+        guard !watchTalk.active else { return }
         guard destination != tab || (destination == .translate && dialogue) else { return }
         if tab == .settings && !draft.save(into: self) {
             if !testing { discardDestination = destination }
@@ -179,6 +201,8 @@ final class RecorderModel {
                     askDialogue = true
                     return
                 }
+                // Switching an existing live session keeps using the phone microphone.
+                if next && active { dialogueMode = .face }
                 dialogue = next
                 audio.dialogue = next
                 if active { engine.configureDialogue(next ? (options.a, options.b) : nil) }
@@ -204,6 +228,7 @@ final class RecorderModel {
     }
 
     func apply(_ value: LiveTranslateConfiguration, key: String = "") throws {
+        guard !watchTalk.active else { throw AIError.message(tr("dialogue_service_locked")) }
         let next = try value.validated(for: value.profile)
         guard !active || key.isEmpty && next.profile == config.catalog.profile(id: next.profile.id)
         else { throw AIError.message(tr("dialogue_service_locked")) }
@@ -217,6 +242,7 @@ final class RecorderModel {
         try next.save(defaults: defaults, allowLocalhost: LiveTranslateConfiguration.allowLocalMock)
         let speechChanged = config.speechOutputActive != next.speechOutputActive
         config = next
+        watchTalk.startError = ""
         if active && speechChanged { audio.setSpeechEnabled(config.speechOutputActive) }
         if changed { refreshKeys() }
         if active { updatePreferences() }
@@ -242,7 +268,7 @@ final class RecorderModel {
     }
 
     func start(capture: @escaping Capture) {
-        guard !active, !testing else { return }
+        guard !active, !testing, !usesWatch, !watchTalk.active else { return }
         if dialogue && configuredHere && !defaults.bool(forKey: "dialogue.acknowledged") {
             askDialogue = true
             return

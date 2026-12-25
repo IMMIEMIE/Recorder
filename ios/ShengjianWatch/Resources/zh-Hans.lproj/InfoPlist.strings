@@ -1,0 +1,2 @@
+"CFBundleDisplayName" = "声笺";
+"NSMicrophoneUsageDescription" = "点按说话后，语音会发送到配对的 iPhone。云端翻译时，iPhone 会将语音发给所选服务商。手表息屏后继续收音，点停止即可结束。";

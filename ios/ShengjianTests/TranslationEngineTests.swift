@@ -9,6 +9,7 @@ final class FakeLiveSession: LiveTranslationSession {
     var onEvent: ((LiveTranslationSessionEvent) -> Void)?
     var onEnd: ((String?) -> Void)?
     var config: LiveTranslateConfiguration?
+    var checkCredential: ((String) -> Void)?
     var languageRequest: String?
     var acknowledge: ((Bool) -> Void)?
     var received = Data()
@@ -17,6 +18,7 @@ final class FakeLiveSession: LiveTranslationSession {
 
     func start(configuration: LiveTranslateConfiguration, key: String, sessionID: String) throws {
         config = configuration
+        checkCredential?(key)
     }
     func updateLanguage(_ configuration: LiveTranslateConfiguration, completion: @escaping (Bool) -> Void) -> Bool {
         languageRequest = configuration.language

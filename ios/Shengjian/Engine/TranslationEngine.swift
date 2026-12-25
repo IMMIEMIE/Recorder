@@ -122,6 +122,12 @@ final class TranslationEngine {
         (lanes + retiring).forEach { $0.close() }
     }
 
+    /// A new, independently stopped recording with the same transport adapters.
+    /// In a Watch conversation only the person holding the microphone sends audio.
+    func newRecording() -> TranslationEngine {
+        TranslationEngine(monitorNetwork: monitorNetwork, uptime: uptime, factory: factory)
+    }
+
     func start(configuration: LiveTranslateConfiguration, key: String, autoReconnect: Bool = true,
                dialogue: (String, String)? = nil) {
         guard state == .idle else { return }

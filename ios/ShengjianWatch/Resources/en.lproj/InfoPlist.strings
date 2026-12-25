@@ -1,0 +1,2 @@
+"CFBundleDisplayName" = "Shengjian";
+"NSMicrophoneUsageDescription" = "Tap to speak to send audio to your paired iPhone. For cloud translation, iPhone forwards it to the selected provider. Recording continues with the display off until you tap Stop.";

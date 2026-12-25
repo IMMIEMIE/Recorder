@@ -1,0 +1,2 @@
+"CFBundleDisplayName" = "Shengjian";
+"NSMicrophoneUsageDescription" = "Wenn du zum Sprechen tippst, wird der Ton an dein gekoppeltes iPhone gesendet. Für die Cloud-Übersetzung leitet es den Ton an den gewählten Anbieter weiter. Die Aufnahme läuft bei ausgeschaltetem Display weiter, bis du auf Stopp tippst.";

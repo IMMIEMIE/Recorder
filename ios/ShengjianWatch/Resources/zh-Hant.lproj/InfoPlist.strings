@@ -1,0 +1,2 @@
+"CFBundleDisplayName" = "聲箋";
+"NSMicrophoneUsageDescription" = "點一下說話後，語音會傳送到配對的 iPhone。使用雲端翻譯時，iPhone 會將語音傳給所選的服務供應商。手錶螢幕關閉後仍會收音，點一下停止即可結束。";

@@ -9,9 +9,9 @@
 [![Architecture](https://img.shields.io/badge/architecture-Apple%20Silicon-555555)](#requirements--环境要求)
 [![License](https://img.shields.io/badge/license-Recorder%20NoAnthropic%201.0-blue.svg)](LICENSE)
 
-## iOS v0.10.0
+## iOS 与 Apple Watch v0.10.0
 
-在 Xcode 打开 [ios/Shengjian.xcodeproj](ios/Shengjian.xcodeproj)，选 Shengjian 和一台 iPhone。支持 iOS 26 及以上。单人同传和双人面对面对话共用实时翻译服务。图文页可输入文字、拍照或从相册导入，默认在本机识别和翻译，支持可选的 AI 增强。参见 [界面截图、真机签名、使用说明与测试](ios/README.md)。
+在 Xcode 打开 [ios/Shengjian.xcodeproj](ios/Shengjian.xcodeproj)，选 Shengjian 和一台 iPhone。支持 iOS 26 及以上。单人同传和同机双人对话需要配置实时翻译服务。在 iPhone「语音 → 双人」中，可一键选择「面对面」或「手表互联」。声笺自动检测配对手表的连接状态。手表互联时两人用各自的设备轮流说话。默认与单人、面对面共用实时翻译服务，双方分别控制译音。也可开启「仅在 iPhone 本地翻译」，使用离线识别、翻译和系统朗读。图文页可输入文字、拍照或从相册导入，默认在本机识别和翻译，支持可选的 AI 增强。参见 [界面截图、真机签名、使用说明与测试](ios/README.md)。
 
 ## Windows x86 测试版
 
