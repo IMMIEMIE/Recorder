@@ -7,7 +7,7 @@
 
 [![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-000000?logo=apple)](https://www.apple.com/macos/)
 [![Architecture](https://img.shields.io/badge/architecture-Apple%20Silicon-555555)](#requirements--环境要求)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-Recorder%20NoAnthropic%201.0-blue.svg)](LICENSE)
 
 ## Windows x86 测试版
 
@@ -225,5 +225,6 @@ Issues and pull requests are welcome. Keep changes focused, include tests when p
 
 ## License / 许可证
 
-Licensed under the [Apache License 2.0](LICENSE).
-本项目采用 [Apache License 2.0](LICENSE) 开源。
+[Recorder NoAnthropic License 1.0](LICENSE) incorporates the Apache 2.0 terms and excludes Anthropic, PBC and anyone acting on its behalf. Independent use of Claude tools alone does not trigger the exclusion. Earlier grants and third-party licenses remain in effect.
+
+本项目采用自定义的 [Recorder NoAnthropic License 1.0](LICENSE)，以 Apache 2.0 为基础，排除 Anthropic, PBC 及代表其行事的个人或机构，包括代其采集数据、训练和评测模型。开发者仅为自身目的使用 Claude 或 Claude Code 不受此项排除。既有授权和第三方许可证保持有效。
