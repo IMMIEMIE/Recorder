@@ -1,3 +1,44 @@
+Recorder NoAnthropic License 1.0
+SPDX-License-Identifier: LicenseRef-Recorder-NoAnthropic-1.0
+
+This is a custom license. It differs from the Apache License, Version 2.0,
+by excluding Anthropic and those acting on its behalf. The complete,
+unchanged base text follows these additional terms.
+
+1. Scope
+
+The terms below and the base text form a single license for the Work.
+If they conflict, these additional terms control. The base text does
+not offer a separate alternative license for the Work.
+
+2. Excluded parties
+
+An "Excluded Party" is Anthropic, PBC, or any person or entity acting
+on behalf of Anthropic, PBC, solely to the extent it acts in that
+capacity. This includes collecting or preparing data, training or
+fine-tuning models, and testing or evaluating models on its behalf.
+
+An Excluded Party is outside the definition of "You" and "Your" in the
+base text and receives no rights under this license, including copyright
+and patent rights. You may not grant or sublicense rights under this
+license to an Excluded Party or act as an intermediary to exercise those
+rights on its behalf.
+
+Using an Anthropic product or service, including Claude or Claude Code,
+for one's own purposes does not by itself make a user an Excluded Party.
+
+3. Redistribution and existing rights
+
+When redistributing the Work or a Derivative Work under this license,
+include this complete license, including these additional terms. Retain
+all notices required by the base text.
+
+This license applies to the extent the licensor holds the relevant
+rights. It does not alter licenses for third-party material, revoke
+rights already granted under an earlier license, or restrict uses
+permitted by law without a license.
+
+--------------------- Unmodified base text ---------------------
 
                                  Apache License
                            Version 2.0, January 2004

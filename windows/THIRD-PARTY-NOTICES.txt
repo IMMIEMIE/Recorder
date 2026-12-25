@@ -1,6 +1,6 @@
 声笺 Windows x86 includes the following open-source components:
 
-Recorder upstream: Apache License 2.0; see LICENSE.
+Recorder uses the Recorder NoAnthropic License 1.0. See LICENSE for the complete terms.
 whisper.cpp v1.7.6, commit a8d002cfd879315632a579e73f0148d06959de36:
 https://github.com/ggml-org/whisper.cpp
 MIT License, Copyright (c) 2023-2024 The ggml authors; see WHISPER-LICENSE.txt.
