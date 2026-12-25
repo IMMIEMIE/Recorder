@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "声笺";
+"NSMicrophoneUsageDescription" = "语音翻译会将声音发送给所选服务。声笺不保存录音。";
+"NSScreenCaptureUsageDescription" = "仅将你授权的系统音频发送到翻译服务，不保存或上传屏幕画面。";
+"NSCameraUsageDescription" = "拍照并在本机识别需要翻译的文字。";
+"NSPhotoLibraryAddUsageDescription" = "将你选择保存的翻译图片添加到相册。";

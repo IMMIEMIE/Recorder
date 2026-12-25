@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "Shengjian";
+"NSMicrophoneUsageDescription" = "음성 번역은 선택한 서비스로 음성을 보냅니다. 녹음은 저장하지 않습니다.";
+"NSScreenCaptureUsageDescription" = "승인한 오디오만 번역 서비스로 보냅니다. 화면은 저장하거나 업로드하지 않습니다.";
+"NSCameraUsageDescription" = "번역할 텍스트를 촬영하고 이 기기에서 인식합니다.";
+"NSPhotoLibraryAddUsageDescription" = "저장하도록 선택한 번역 이미지를 사진 보관함에 추가합니다.";

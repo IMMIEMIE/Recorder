@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "Shengjian";
+"NSMicrophoneUsageDescription" = "Voice translation sends speech to your chosen service. Shengjian doesn’t save recordings.";
+"NSScreenCaptureUsageDescription" = "Only the audio you approve goes to your translation service. No screen images are saved or uploaded.";
+"NSCameraUsageDescription" = "Photograph text to recognize it on this device for translation.";
+"NSPhotoLibraryAddUsageDescription" = "Add translated images you choose to save to your photo library.";

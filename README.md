@@ -9,6 +9,10 @@
 [![Architecture](https://img.shields.io/badge/architecture-Apple%20Silicon-555555)](#requirements--环境要求)
 [![License](https://img.shields.io/badge/license-Recorder%20NoAnthropic%201.0-blue.svg)](LICENSE)
 
+## iOS v0.10.0
+
+在 Xcode 打开 [ios/Shengjian.xcodeproj](ios/Shengjian.xcodeproj)，选 Shengjian 和一台 iPhone。支持 iOS 26 及以上。单人同传和双人面对面对话共用实时翻译服务。图文页可输入文字、拍照或从相册导入，默认在本机识别和翻译，支持可选的 AI 增强。参见 [界面截图、真机签名、使用说明与测试](ios/README.md)。
+
 ## Windows x86 测试版
 
 `codex/windows-x86` 分支新增原生 Windows 32 位桌面移植，支持 Windows 10 1809 及以上（也可在 64 位 Windows 运行）。安装包包含 .NET 运行环境和 Whisper CPU 引擎：

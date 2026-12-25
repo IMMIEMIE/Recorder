@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "Shengjian";
+"NSMicrophoneUsageDescription" = "La traduction vocale envoie le son au service choisi. L’app ne conserve pas les enregistrements.";
+"NSScreenCaptureUsageDescription" = "Seul le son autorisé est envoyé au service de traduction. Aucune image n’est conservée ni envoyée.";
+"NSCameraUsageDescription" = "Photographiez le texte à traduire pour le reconnaître sur cet appareil.";
+"NSPhotoLibraryAddUsageDescription" = "Ajoutez à votre photothèque les images traduites que vous choisissez d’enregistrer.";

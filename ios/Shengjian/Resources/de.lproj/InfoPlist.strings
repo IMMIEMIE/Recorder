@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "Shengjian";
+"NSMicrophoneUsageDescription" = "Bei der Sprachübersetzung wird Audio an den gewählten Dienst gesendet. Die App speichert keine Aufnahmen.";
+"NSScreenCaptureUsageDescription" = "Nur freigegebener Ton wird zur Übersetzung gesendet. Bilddaten werden weder gespeichert noch hochgeladen.";
+"NSCameraUsageDescription" = "Fotografiere den zu übersetzenden Text, um ihn auf diesem Gerät zu erkennen.";
+"NSPhotoLibraryAddUsageDescription" = "Füge übersetzte Bilder, die du speichern möchtest, zu deiner Fotomediathek hinzu.";
