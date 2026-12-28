@@ -48,16 +48,14 @@ struct RootTabs: View {
     var body: some View {
         TabView(selection: $model.rootTab) {
             Tab(tr("graph_voice"), systemImage: "waveform", value: Destination.translate) {
-                if model.dialogue && !model.readingOther {
-                    DialogueView(model: model)
-                } else if sizeClass == .regular {
+                if sizeClass == .regular && (!model.dialogue || model.readingOther) {
                     NavigationSplitView {
                         SessionListView(library: model.library, onSelect: model.selectHistory)
                     } detail: {
-                        NavigationStack { TranscriptScreen(model: model) }
+                        NavigationStack { voice }
                     }.navigationSplitViewStyle(.balanced)
                 } else {
-                    NavigationStack { TranscriptScreen(model: model) }
+                    voice
                 }
             }
             Tab(tr("graph_tab"), systemImage: "character.bubble", value: Destination.graph) {
@@ -111,6 +109,18 @@ struct RootTabs: View {
         }
     }
 
+    private var voice: some View {
+        VStack(spacing: 0) {
+            VoiceHeader(model: model)
+            if model.dialogue && !model.readingOther {
+                DialogueView(model: model)
+            } else {
+                TranscriptScreen(model: model)
+            }
+        }
+        .background { PaperBackground() }
+    }
+
     private var history: some View {
         Group {
             if showGraphHistory {
@@ -130,27 +140,6 @@ struct RootTabs: View {
             .padding(3).glassEffect()
             .padding(.horizontal, 20).padding(.vertical, 5)
         }
-    }
-}
-
-struct VoiceModePicker: View {
-    let model: RecorderModel
-    @Environment(\.verticalSizeClass) private var heightClass
-
-    var body: some View {
-        Picker(tr("graph_voice"), selection: Binding(
-            get: { model.dialogue },
-            set: { model.navigate($0 ? .dialogue : .translate) }
-        )) {
-            Text(tr("graph_single")).tag(false)
-            Text(tr("graph_dual")).tag(true)
-        }
-        .pickerStyle(.segmented)
-        .accessibilityIdentifier("voice.mode")
-        .disabled(model.finishing || model.preparing || model.testing || model.watchTalk.active)
-        .frame(maxWidth: 220)
-        .padding(3).glassEffect()
-        .padding(.vertical, heightClass == .compact ? 0 : 6)
     }
 }
 

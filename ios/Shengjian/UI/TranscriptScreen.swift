@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct TranscriptScreen: View {
-    @Bindable var model: RecorderModel
+    let model: RecorderModel
     @State private var languageSheet = false
     @State private var copied = false
     @State private var copiedTask: Task<Void, Never>?
@@ -10,8 +10,6 @@ struct TranscriptScreen: View {
     var body: some View {
         let rows = model.transcript
         VStack(spacing: 0) {
-            if !model.readingOther { VoiceModePicker(model: model) }
-            sessionHeader
             SessionBanner(model: model)
             if model.readingOther {
                 Button(tr("return_to_recording"), systemImage: "waveform") {
@@ -52,28 +50,8 @@ struct TranscriptScreen: View {
                 }
             }
         }
-        .background { PaperBackground() }
         .safeAreaInset(edge: .bottom, spacing: 0) { controls }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) { ServiceMenu(model: model) }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if model.library.selectedID != nil {
-                    Button(tr("new_session"), systemImage: "square.and.pencil") {
-                        model.library.selectedID = nil
-                    }.disabled(model.preparing).accessibilityIdentifier("transcript.new")
-                    SessionMenu(library: model.library)
-                } else {
-                    Menu {
-                        SourcePicker(model: model)
-                        Toggle(tr("floating_subtitle"), systemImage: "pip", isOn: $model.options.floating)
-                            .disabled(!model.captions.supported)
-                        Button(tr("settings"), systemImage: "gearshape") { model.navigate(.settings) }
-                    } label: { Image(systemName: "slider.horizontal.3") }
-                    .accessibilityLabel(tr("more_actions"))
-                }
-            }
-        }
         .sheet(isPresented: $languageSheet) {
             NavigationStack {
                 List {
@@ -95,33 +73,6 @@ struct TranscriptScreen: View {
             }
             .presentationDetents([.height(490), .large])
         }
-    }
-
-    private var sessionHeader: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(model.library.selected?.title ?? tr("new_session_title"))
-                    .font(heightClass == .compact ? .headline : .title.bold()).lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                HStack(spacing: 6) {
-                    Circle().fill(model.active ? Color.red : Color.jade).frame(width: 7, height: 7)
-                    Text(model.displayStatus).font(.subheadline).lineLimit(3)
-                }.foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            if model.active && !model.preparing {
-                Text(model.startedAt, style: .timer).monospacedDigit().font(.headline)
-                    .foregroundStyle(Color.jade).multilineTextAlignment(.trailing).frame(width: 84)
-            } else {
-                Menu {
-                    SourcePicker(model: model)
-                    if !model.systemAvailable { Text(tr("err_system_audio_unsupported")) }
-                } label: {
-                    Label(model.source.name, systemImage: model.source.symbol)
-                        .font(.subheadline.weight(.medium))
-                }.buttonStyle(.glass).disabled(model.active).accessibilityIdentifier("audio.source")
-            }
-        }.padding(.horizontal, 22).padding(.vertical, heightClass == .compact ? 2 : 12)
     }
 
     private var welcome: some View {
@@ -174,38 +125,6 @@ struct TranscriptScreen: View {
         }
         .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 12)
         .frame(maxWidth: 620)
-    }
-}
-
-struct ServiceMenu: View {
-    let model: RecorderModel
-
-    var body: some View {
-        Menu {
-            ForEach(model.config.catalog.profiles) { service in
-                Button {
-                    model.change { $0.catalog.use(service) }
-                } label: {
-                    if model.config.profile.id == service.id {
-                        Label(service.name, systemImage: "checkmark")
-                    } else if model.configured.contains(service.id) {
-                        Label(service.name, systemImage: "key.fill")
-                    } else { Text(service.name) }
-                }
-                .accessibilityLabel(service.name)
-                .disabled(model.active && !model.configured.contains(service.id) || model.preparing || model.finishing)
-            }
-            Divider()
-            Button(tr("setup_service"), systemImage: "gearshape") { model.navigate(.settings) }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "waveform")
-                Text(model.config.profile.name).lineLimit(1)
-                Image(systemName: "chevron.down").font(.caption.bold())
-            }.font(.subheadline.weight(.medium))
-        }
-        .accessibilityLabel(model.config.profile.name)
-        .accessibilityIdentifier("translation.service")
     }
 }
 

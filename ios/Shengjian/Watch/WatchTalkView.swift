@@ -50,7 +50,6 @@ struct WatchTalkView: View {
 
     var body: some View {
         setup
-            .background { PaperBackground() }
             .onAppear { talk.activate() }
             .fullScreenCover(isPresented: Binding(
                 get: { talk.active },
@@ -185,17 +184,6 @@ struct WatchTalkView: View {
 
     private var serviceSettings: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(tr("service")).foregroundStyle(.secondary)
-                Spacer()
-                if talk.offline {
-                    Label(tr("graph_apple"), systemImage: "iphone")
-                        .accessibilityIdentifier("duo.localService")
-                } else {
-                    ServiceMenu(model: model)
-                }
-            }
-            .font(.subheadline.weight(.medium))
             if !talk.offline && !model.configuredHere {
                 Button { model.navigate(.settings) } label: {
                     Label(tr("notice_profile_key_missing", model.config.profile.name), systemImage: "key.fill")

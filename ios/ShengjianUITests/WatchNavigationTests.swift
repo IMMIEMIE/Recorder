@@ -20,48 +20,59 @@ final class WatchNavigationTests: XCTestCase {
         XCTAssertTrue(notice.waitForExistence(timeout: 4))
     }
 
-    func testServiceSelectionSharedAcrossVoiceModes() {
+    func testServiceSelectionSharedAcrossVoiceModes() throws {
         let app = launch()
-        let service = app.buttons["translation.service"]
-        XCTAssertTrue(service.waitForExistence(timeout: 8))
-        let previous = service.label
+        let settings = app.tabBars.buttons["设置"]
+        let voice = app.tabBars.buttons["语音"]
+        let service = app.buttons["settings.service"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.tap()
+        XCTAssertTrue(service.waitForExistence(timeout: 4))
+        let previous = try XCTUnwrap(service.value as? String)
         func choose(_ name: String) {
-            if service.label != name {
+            if service.value as? String != name {
                 service.tap()
                 let option = app.buttons[name]
                 XCTAssertTrue(option.waitForExistence(timeout: 4))
                 option.tap()
             }
-            XCTAssertEqual(service.label, name)
+            XCTAssertEqual(service.value as? String, name)
         }
         let seed = "Seed-LiveInterpret 2.0"
         choose(seed)
-        app.segmentedControls.buttons["双人"].tap()
+        voice.tap()
+        XCTAssertTrue(app.buttons["speech.toggle"].isEnabled)
+        app.buttons["voice.duo"].tap()
         let watch = app.buttons["dialogue.watch"]
         XCTAssertTrue(watch.waitForExistence(timeout: 4))
-        XCTAssertEqual(service.label, seed)
+        XCTAssertFalse(app.buttons["translation.service"].exists)
+        XCTAssertTrue(app.buttons["speech.toggle"].isEnabled)
         watch.tap()
         XCTAssertTrue(app.buttons["duo.begin"].waitForExistence(timeout: 4))
         let previouslyLocal = app.staticTexts["duo.localNotice"].exists
         setLocalOnly(false, in: app)
-        XCTAssertEqual(service.label, seed)
+        XCTAssertFalse(app.buttons["translation.service"].exists)
         XCTAssertTrue(app.staticTexts["duo.cloudNotice"].label.contains(seed))
         XCTAssertTrue(app.switches["duo.phoneAudio"].firstMatch.exists)
         if app.buttons["duo.configure"].exists { XCTAssertFalse(app.buttons["duo.begin"].isEnabled) }
+        settings.tap()
         choose("Soniox")
+        voice.tap()
         XCTAssertTrue(app.descendants(matching: .any)["duo.captionsOnly"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.switches["duo.phoneAudio"].firstMatch.exists)
         setLocalOnly(previouslyLocal, in: app)
-        app.segmentedControls.buttons["单人"].tap()
+        app.buttons["voice.solo"].tap()
         XCTAssertTrue(app.buttons["translation.language"].waitForExistence(timeout: 4))
-        XCTAssertEqual(service.label, "Soniox")
+        XCTAssertFalse(app.buttons["speech.toggle"].isEnabled)
+        settings.tap()
         choose(previous)
+        voice.tap()
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
     func testWatchSetupDoesNotRequireCloudOrStartMicrophones() {
         let app = launch()
-        let dual = app.segmentedControls.buttons["双人"]
+        let dual = app.buttons["voice.duo"]
         XCTAssertTrue(dual.waitForExistence(timeout: 8))
         let watch = app.buttons["dialogue.watch"]
         let face = app.buttons["dialogue.face"]
@@ -112,7 +123,7 @@ final class WatchNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["dialogue.rotate"].waitForExistence(timeout: 5))
         watch.tap()
         XCTAssertTrue(start.waitForExistence(timeout: 5))
-        app.segmentedControls.buttons["单人"].tap()
+        app.buttons["voice.solo"].tap()
         XCTAssertTrue(app.buttons["translation.language"].waitForExistence(timeout: 5))
         XCTAssertFalse(watch.exists)
         dual.tap()
