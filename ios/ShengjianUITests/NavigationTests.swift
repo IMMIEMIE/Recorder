@@ -9,6 +9,30 @@ final class NavigationTests: XCTestCase {
         add(shot)
     }
 
+    func testVoiceModesShareOneRowInLandscape() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-welcome.complete", "YES", "-interface.language", "zh-Hans"]
+        app.launch()
+        let device = XCUIDevice.shared
+        defer { device.orientation = .portrait }
+        device.orientation = .landscapeLeft
+        let solo = app.buttons["voice.solo"]
+        let duo = app.buttons["voice.duo"]
+        XCTAssertTrue(duo.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["record.toggle"].isHittable)
+        capture("SoloLandscape")
+        duo.tap()
+        let watch = app.buttons["dialogue.watch"]
+        XCTAssertTrue(watch.waitForExistence(timeout: 4))
+        XCTAssertEqual(duo.frame.midY, watch.frame.midY, accuracy: 2)
+        XCTAssertGreaterThanOrEqual(duo.frame.width, 100)
+        XCTAssertTrue(watch.isHittable)
+        capture("DuoLandscape")
+        solo.tap()
+        XCTAssertTrue(app.buttons["translation.language"].waitForExistence(timeout: 4))
+    }
+
     func testChineseNavigationAndDialogue() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -18,6 +42,16 @@ final class NavigationTests: XCTestCase {
         app.launch()
         let target = app.buttons["translation.language"]
         XCTAssertTrue(target.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.navigationBars.firstMatch.exists)
+        XCTAssertFalse(app.buttons["translation.service"].exists)
+        XCTAssertFalse(app.buttons["audio.source"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["transcript.source"].firstMatch.exists)
+        let solo = app.buttons["voice.solo"]
+        let duo = app.buttons["voice.duo"]
+        XCTAssertTrue(solo.isSelected)
+        XCTAssertEqual(solo.frame.width, duo.frame.width, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(solo.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(solo.frame.width + duo.frame.width, app.frame.width - 50)
         capture("Translation")
         target.tap()
         XCTAssertTrue(app.buttons["target.ja"].waitForExistence(timeout: 4))
@@ -27,9 +61,10 @@ final class NavigationTests: XCTestCase {
         let history = app.tabBars.buttons["历史"]
         XCTAssertTrue(voice.exists && graph.exists && history.exists)
         XCTAssertFalse(app.tabBars.buttons["双人对话"].exists)
-        app.segmentedControls.buttons["双人"].tap()
+        duo.tap()
         let rotate = app.buttons["dialogue.rotate"]
         XCTAssertTrue(rotate.waitForExistence(timeout: 4))
+        XCTAssertTrue(duo.isSelected)
         capture("Dialogue")
         rotate.tap()
         XCTAssertTrue(app.staticTexts["同向阅读"].waitForExistence(timeout: 4))
@@ -39,7 +74,7 @@ final class NavigationTests: XCTestCase {
         capture("Graph")
         voice.tap()
         XCTAssertTrue(rotate.waitForExistence(timeout: 4))
-        app.segmentedControls.buttons["单人"].tap()
+        solo.tap()
         XCTAssertTrue(target.waitForExistence(timeout: 4))
         history.tap()
         XCTAssertTrue(app.buttons["history.new"].waitForExistence(timeout: 4))
@@ -55,6 +90,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(target.waitForExistence(timeout: 4))
         app.tabBars.buttons["设置"].tap()
         XCTAssertTrue(app.buttons["settings.test"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["settings.service"].exists)
         capture("Settings")
         XCTAssertTrue(app.secureTextFields["settings.key"].exists)
         voice.tap()

@@ -126,7 +126,10 @@ private struct ServiceSection: View {
                             Label(item.name, systemImage: "key.fill").tag(item.id)
                         } else { Text(item.name).tag(item.id) }
                     }
-                }.accessibilityIdentifier("settings.service")
+                }
+                .accessibilityLabel(tr("service"))
+                .accessibilityValue(draft.profile.name)
+                .accessibilityIdentifier("settings.service")
                 GuideView(service: draft.profile)
                 keyField
                 if draft.profile.isVolcAst {

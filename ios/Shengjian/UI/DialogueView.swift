@@ -3,78 +3,13 @@ import SwiftUI
 struct DialogueView: View {
     @Bindable var model: RecorderModel
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.verticalSizeClass) private var heightClass
 
     var body: some View {
-        VStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                if heightClass == .compact {
-                    HStack(spacing: 16) {
-                        VoiceModePicker(model: model).frame(width: 180)
-                        modeOptions.frame(width: 345)
-                    }
-                }
-                VStack(spacing: 2) {
-                    VoiceModePicker(model: model)
-                    modeOptions
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.bottom, heightClass == .compact ? 2 : 8)
-            .background(Color.sage.opacity(0.37).ignoresSafeArea(edges: .top))
-            if model.usesWatch {
-                WatchTalkView(model: model, talk: model.watchTalk)
-            } else {
-                faceToFace
-            }
+        if model.usesWatch {
+            WatchTalkView(model: model, talk: model.watchTalk)
+        } else {
+            faceToFace.background(Color.paper.ignoresSafeArea(edges: [.horizontal, .bottom]))
         }
-        .background(Color.paper.ignoresSafeArea())
-    }
-
-    @ViewBuilder private var modeOptions: some View {
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            VStack(spacing: 4) {
-                HStack(spacing: 8) {
-                    modeButton(.face, title: "duo_face_mode", icon: "person.2.fill")
-                    modeButton(.watch, title: "duo_watch_mode", icon: "applewatch")
-                }
-                .frame(maxWidth: 390)
-                .padding(.horizontal, 16)
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel(tr("duo_mode"))
-                if model.active && heightClass != .compact {
-                    Text(tr("duo_switch_busy")).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    private func modeButton(_ mode: DialogueMode, title: String, icon: String) -> some View {
-        let selected = model.dialogueMode == mode
-        let linked = mode == .watch && model.watchTalk.reachable
-        return Button { model.selectDialogueMode(mode) } label: {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                Text(tr(title)).lineLimit(1).minimumScaleFactor(0.75)
-                if linked && !selected {
-                    Text(tr("w_linked")).font(.caption2.bold())
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(.primary.opacity(0.1), in: .capsule)
-                        .lineLimit(1).minimumScaleFactor(0.75)
-                }
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(selected ? Color.white : Color.jade)
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .contentShape(.capsule)
-            .glassEffect(.regular.tint(selected ? Color.deepJade : nil).interactive())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(mode == .watch ? "dialogue.watch" : "dialogue.face")
-        .accessibilityLabel(tr(title))
-        .accessibilityValue(mode == .watch ? model.watchTalk.watchStatus.label : "")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(!model.canSwitchDialogueMode)
     }
 
     private var faceToFace: some View {
@@ -97,7 +32,6 @@ struct DialogueView: View {
                         if model.playing {
                             Button(tr("stop_playback"), systemImage: "stop.fill") { model.stopPlayback() }
                         }
-                        Button(tr("setup_service"), systemImage: "gearshape") { model.navigate(.settings) }
                         Button(tr("dialogue_exit"), systemImage: "rectangle.portrait.and.arrow.right") {
                             model.navigate(.translate)
                         }
@@ -105,11 +39,9 @@ struct DialogueView: View {
                 }
                 .buttonStyle(.glass).labelStyle(.iconOnly).controlSize(.large)
             }.padding(.vertical, 8)
-            HStack(spacing: 10) {
-                if !model.active { ServiceMenu(model: model) }
-                Text(model.active ? model.displayStatus : tr(model.configuredHere ? "dialogue_start_full" : "setup_service"))
-                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            }.padding(.horizontal, 12)
+            Text(model.active ? model.displayStatus : tr(model.configuredHere ? "dialogue_start_full" : "setup_service"))
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
             if model.tab == .dialogue && model.active && model.options.floating && !model.preparing {
                 InlineCaptions(captions: model.captions)
                     .aspectRatio(8 / 3, contentMode: .fit).frame(maxHeight: 68)

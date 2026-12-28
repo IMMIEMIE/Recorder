@@ -116,16 +116,19 @@ struct SessionListView: View {
     }
 }
 
-/// Place in the transcript's toolbar to act on the currently displayed session.
+/// Actions for the session shown in the transcript header.
 struct SessionMenu: View {
     let library: SessionLibrary
     @State private var actions = SessionActions()
 
     var body: some View {
-        Menu(tr("session_actions"), systemImage: "ellipsis") {
+        Menu {
             if let file = library.selected {
                 actions.options(file: file, active: file.id == library.recordingID, action: $actions)
             }
+        } label: {
+            Label(tr("session_actions"), systemImage: "ellipsis")
+                .frame(width: 44, height: 44).contentShape(.rect)
         }
         .disabled(library.selected == nil)
         .accessibilityIdentifier("session.actions")
