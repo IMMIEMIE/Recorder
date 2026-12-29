@@ -1,5 +1,5 @@
 "CFBundleDisplayName" = "Shengjian";
-"NSMicrophoneUsageDescription" = "Voice translation sends speech to your chosen service. For Watch conversations, you can translate locally on iPhone. Shengjian doesn’t save recordings.";
+"NSMicrophoneUsageDescription" = "Voice translation sends speech to your chosen service. By default, original audio is saved only in app-private storage on this device for playback—never uploaded or backed up—and can be turned off or cleared in Settings. Watch conversations can translate locally on iPhone without saving recordings.";
 "NSScreenCaptureUsageDescription" = "Only the audio you approve goes to your translation service. No screen images are saved or uploaded.";
 "NSCameraUsageDescription" = "Photograph text to recognize it on this device for translation.";
 "NSPhotoLibraryAddUsageDescription" = "Add translated images you choose to save to your photo library.";

@@ -1,5 +1,5 @@
 "CFBundleDisplayName" = "聲箋";
-"NSMicrophoneUsageDescription" = "語音翻譯會將語音傳送至所選服務。手錶對話可選擇在 iPhone 本機翻譯。聲箋不儲存錄音。";
+"NSMicrophoneUsageDescription" = "語音翻譯會將語音傳送至所選服務。預設僅於本機應用私有目錄儲存原始音訊供回放，不上傳亦不參與備份，可隨時在設定中關閉或清理。手錶對話可選擇在 iPhone 本機翻譯且不儲存錄音。";
 "NSScreenCaptureUsageDescription" = "僅將你授權的系統音訊傳送至翻譯服務，不會儲存或上傳畫面。";
 "NSCameraUsageDescription" = "拍照並在裝置上辨識要翻譯的文字。";
 "NSPhotoLibraryAddUsageDescription" = "將你選擇儲存的翻譯圖片加入照片圖庫。";

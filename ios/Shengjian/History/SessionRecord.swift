@@ -32,17 +32,37 @@ struct SessionRecord: Codable, Equatable, Identifiable {
     static let schemaVersion = 1
 
     struct Segment: Codable, Equatable {
+        static let audioMimeType = "audio/mp4"
+
         var startedAtMs: Int64
         var endedAtMs: Int64?
         var targetLanguage: String?
         /// `live_translate`, `hy_local`, `local_asr`, `api_asr` or `streaming_asr`.
         var mode: String
+        var audioFile: String?
+        var audioDurationMs: Int64?
+        var audioMime: String?
+
+        var hasValidAudio: Bool {
+            guard let audioFile, !audioFile.isEmpty,
+                  let audioDurationMs, audioDurationMs > 0 else { return false }
+            return true
+        }
 
         enum CodingKeys: String, CodingKey {
-            case startedAtMs = "started_at_ms", endedAtMs = "ended_at_ms", targetLanguage = "target_language", mode
+            case startedAtMs = "started_at_ms"
+            case endedAtMs = "ended_at_ms"
+            case targetLanguage = "target_language"
+            case mode
+            case audioFile = "audio_file"
+            case audioDurationMs = "audio_duration_ms"
+            case audioMime = "audio_mime"
         }
-        init(startedAtMs: Int64, endedAtMs: Int64? = nil, targetLanguage: String?, mode: String) {
-            self.startedAtMs = startedAtMs; self.endedAtMs = endedAtMs; self.targetLanguage = targetLanguage; self.mode = mode
+        init(startedAtMs: Int64, endedAtMs: Int64? = nil, targetLanguage: String?, mode: String,
+             audioFile: String? = nil, audioDurationMs: Int64? = nil, audioMime: String? = nil) {
+            self.startedAtMs = startedAtMs; self.endedAtMs = endedAtMs
+            self.targetLanguage = targetLanguage; self.mode = mode
+            self.audioFile = audioFile; self.audioDurationMs = audioDurationMs; self.audioMime = audioMime
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -50,14 +70,20 @@ struct SessionRecord: Codable, Equatable, Identifiable {
             endedAtMs = try c.decodeIfPresent(Int64.self, forKey: .endedAtMs)
             targetLanguage = try c.decodeIfPresent(String.self, forKey: .targetLanguage)
             mode = try c.decode(String.self, forKey: .mode)
+            audioFile = try c.decodeIfPresent(String.self, forKey: .audioFile)
+            audioDurationMs = try c.decodeIfPresent(Int64.self, forKey: .audioDurationMs)
+            audioMime = try c.decodeIfPresent(String.self, forKey: .audioMime)
         }
-        // Optional values are written as explicit nulls, as the spec shows.
+        // Core optional values are written as explicit nulls, while v1 audio fields are omitted when nil.
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(startedAtMs, forKey: .startedAtMs)
             try c.encode(endedAtMs, forKey: .endedAtMs)
             try c.encode(targetLanguage, forKey: .targetLanguage)
             try c.encode(mode, forKey: .mode)
+            try c.encodeIfPresent(audioFile, forKey: .audioFile)
+            try c.encodeIfPresent(audioDurationMs, forKey: .audioDurationMs)
+            try c.encodeIfPresent(audioMime, forKey: .audioMime)
         }
     }
 
@@ -160,12 +186,20 @@ struct SessionRecord: Codable, Equatable, Identifiable {
         return try encoder.encode(self)
     }
 
-    var hasContent: Bool { rows.contains { $0.kind == .text } }
+    static func relativeAudioPath(sessionID: String, segmentIndex: Int) -> String {
+        "audio/\(sessionID)/seg-\(segmentIndex).m4a"
+    }
+
+    var hasAudio: Bool { segments.contains { $0.hasValidAudio } }
+    var hasContent: Bool { rows.contains { $0.kind == .text } || hasAudio }
+    var totalAudioDurationMs: Int64 {
+        segments.reduce(0) { $0 + ($1.hasValidAudio ? ($1.audioDurationMs ?? 0) : 0) }
+    }
 }
 
 /// App-private files, atomically replaced, excluded from backup, accessible during background recording.
 /// Unreadable, corrupt or newer-version files are skipped, never deleted (except by `deleteAll`).
-struct SessionStore {
+struct SessionStore: Sendable {
     let directory: URL
 
     static var defaultDirectory: URL {
@@ -175,7 +209,81 @@ struct SessionStore {
 
     init(directory: URL = SessionStore.defaultDirectory) { self.directory = directory }
 
+    var audioRoot: URL { directory.appendingPathComponent("audio", isDirectory: true) }
+
     private func url(for id: String) -> URL { directory.appendingPathComponent(id + ".json") }
+
+    func audioDirectory(for id: String) -> URL? {
+        guard SessionRecord.isValidID(id) else { return nil }
+        return audioRoot.appendingPathComponent(id, isDirectory: true)
+    }
+
+    func segmentAudioURL(for id: String, segment: Int) -> URL? {
+        guard segment >= 0, let dir = audioDirectory(for: id) else { return nil }
+        return dir.appendingPathComponent("seg-\(segment).m4a", isDirectory: false)
+    }
+
+    /// Resolves a relative path from `Segment.audioFile` strictly inside `sessions/audio/<id>/`.
+    /// Rejects path traversal (`..`), absolute paths, backslashes, wrong session IDs, and symlink escapes.
+    func resolveAudioURL(for id: String, relativePath: String) -> URL? {
+        guard SessionRecord.isValidID(id),
+              !relativePath.isEmpty,
+              !relativePath.hasPrefix("/"),
+              !relativePath.contains("\\"),
+              !relativePath.contains("\0") else { return nil }
+        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
+        guard components.count == 3,
+              components[0] == "audio",
+              components[1] == Substring(id) else { return nil }
+        let fileName = String(components[2])
+        guard !fileName.isEmpty, fileName != ".", fileName != ".." else { return nil }
+
+        let base = directory.standardizedFileURL.resolvingSymlinksInPath()
+        let expectedDir = base
+            .appendingPathComponent("audio", isDirectory: true)
+            .appendingPathComponent(id, isDirectory: true)
+            .standardizedFileURL
+        let candidate = expectedDir.appendingPathComponent(fileName, isDirectory: false).standardizedFileURL
+        guard candidate.deletingLastPathComponent().path == expectedDir.path,
+              candidate.path.hasPrefix(expectedDir.path + "/") else { return nil }
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            let resolvedDir = expectedDir.resolvingSymlinksInPath().path
+            let resolvedCandidate = candidate.resolvingSymlinksInPath().path
+            guard resolvedCandidate.hasPrefix(resolvedDir + "/") else { return nil }
+        }
+        return candidate
+    }
+
+    func ensureDirectoryExcludedFromBackup(_ folderURL: URL) throws {
+        var folder = folderURL
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
+    }
+
+    func ensureAudioDirectory(for id: String) throws -> URL {
+        guard let sessionDir = audioDirectory(for: id) else {
+            throw SessionRecord.DecodeError.invalid("id")
+        }
+        try ensureDirectoryExcludedFromBackup(directory)
+        try ensureDirectoryExcludedFromBackup(audioRoot)
+        try ensureDirectoryExcludedFromBackup(sessionDir)
+        return sessionDir
+    }
+
+    static func applyAudioFileProtection(to fileURL: URL) {
+        #if os(iOS)
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: fileURL.path
+        )
+        #endif
+        var mutable = fileURL
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
+    }
 
     /// Valid sessions, most recently updated first.
     func list() -> [SessionRecord] {
@@ -193,11 +301,7 @@ struct SessionStore {
 
     func save(_ file: SessionRecord) throws {
         guard SessionRecord.isValidID(file.id) else { throw SessionRecord.DecodeError.invalid("id") }
-        var folder = directory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try folder.setResourceValues(values)
+        try ensureDirectoryExcludedFromBackup(directory)
         try file.encoded().write(to: url(for: file.id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
@@ -205,16 +309,82 @@ struct SessionStore {
         guard SessionRecord.isValidID(id) else { return }
         do { try FileManager.default.removeItem(at: url(for: id)) }
         catch CocoaError.fileNoSuchFile {}
+        if let audioDir = audioDirectory(for: id) {
+            do { try FileManager.default.removeItem(at: audioDir) }
+            catch CocoaError.fileNoSuchFile {}
+        }
     }
 
-    /// Removes every session file, including ones this version cannot read.
+    /// Removes every session file, including ones this version cannot read, along with all local audio.
     func deleteAll() throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: audioRoot.path) {
+            do { try fm.removeItem(at: audioRoot) }
+            catch CocoaError.fileNoSuchFile {}
+        }
         let names: [String]
-        do { names = try FileManager.default.contentsOfDirectory(atPath: directory.path) }
+        do { names = try fm.contentsOfDirectory(atPath: directory.path) }
         catch CocoaError.fileReadNoSuchFile { return }
         for name in names where name.hasSuffix(".json") || name.hasSuffix(".tmp") {
-            try FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            try fm.removeItem(at: directory.appendingPathComponent(name))
         }
+    }
+
+    /// Total bytes occupied by files under `sessions/audio/`.
+    func totalAudioBytes() -> Int64 {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: audioRoot.path),
+              let enumerator = fm.enumerator(
+                at: audioRoot,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                options: []
+              ) else { return 0 }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true,
+                  let size = values.fileSize else { continue }
+            total += Int64(size)
+        }
+        return total
+    }
+
+    /// Deletes all files under `sessions/audio/`, clears the 3 audio fields in every session JSON,
+    /// and removes any session JSON that has no text rows left. Returns the set of removed session IDs.
+    @discardableResult
+    func clearAllAudio() throws -> Set<String> {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: audioRoot.path) {
+            do { try fm.removeItem(at: audioRoot) }
+            catch CocoaError.fileNoSuchFile {}
+        }
+        var removedIDs = Set<String>()
+        for var record in list() {
+            let hadAudioFields = record.segments.contains {
+                $0.audioFile != nil || $0.audioDurationMs != nil || $0.audioMime != nil
+            }
+            guard hadAudioFields else { continue }
+            for idx in record.segments.indices {
+                record.segments[idx].audioFile = nil
+                record.segments[idx].audioDurationMs = nil
+                record.segments[idx].audioMime = nil
+            }
+            if !record.hasContent {
+                do { try fm.removeItem(at: url(for: record.id)) }
+                catch CocoaError.fileNoSuchFile {}
+                removedIDs.insert(record.id)
+            } else {
+                if !record.titleEdited {
+                    record.title = SessionExport.defaultTitle(
+                        createdAtMs: record.createdAtMs,
+                        rows: record.rows,
+                        hasAudio: false
+                    )
+                }
+                try save(record)
+            }
+        }
+        return removedIDs
     }
 }
 
