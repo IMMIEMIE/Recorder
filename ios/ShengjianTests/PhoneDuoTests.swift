@@ -143,6 +143,21 @@ final class PhoneDuoTests: XCTestCase {
         XCTAssertEqual(phone.state.lines.count, 1)
     }
 
+    func testStopImmediatelyAfterRolloverKeepsConfirmedTail() async throws {
+        let (pair, speech, library, _) = try await makePair()
+        pair.connection(true)
+        pair.begin(watch: "en", phone: "zh")
+        let turn = UUID()
+        pair.receive(.start(turn))
+        try await waitForMicrophone(pair)
+        speech.partial?("Tickets are ready. The")
+        let frame = Data(repeating: 0, count: 8000)
+        for i in 0..<164 { pair.receive(.audio(turn, i, frame)) }
+        speech.ended?(.success("Tickets are ready. The."))
+        pair.receive(.end(turn, 164))
+        XCTAssertEqual(library.selected?.rows.map(\.source), ["Tickets are ready.", "The"])
+    }
+
     func testWindowChangeCarriesUnfinishedWordsIntoNextModelSentence() async throws {
         let (pair, speech, library, _) = try await makePair()
         pair.connection(true)
@@ -911,7 +926,7 @@ final class PhoneDuoTests: XCTestCase {
 
     func testGapOrDisconnectFinishesOnlyContiguousSpeechAndKeepsLastUsableDraft() async throws {
         for missing in [true, false] {
-            let (pair, speech, _, _) = try await makePair()
+            let (pair, speech, library, store) = try await makePair()
             pair.connection(true)
             pair.begin(watch: "zh", phone: "en")
             let turn = UUID()
@@ -932,6 +947,9 @@ final class PhoneDuoTests: XCTestCase {
             XCTAssertTrue(pair.phoneCanSpeak)
             XCTAssertEqual(pair.state.wireValue.lines.map(\.translation), ["First.", "Second."])
             XCTAssertFalse(pair.state.message.isEmpty)
+            pair.close()
+            await library.waitForIO()
+            XCTAssertTrue(store.list().isEmpty, "Offline drafts and their translations are display-only")
         }
     }
 

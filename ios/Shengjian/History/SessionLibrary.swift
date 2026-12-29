@@ -28,7 +28,10 @@ final class SessionLibrary {
         loaded && saveSessions && saveAudio && !memoryOnly.contains(recordingID ?? selectedID ?? "")
     }
     var selectedID: String? {
-        didSet { historicalRows = nil }
+        didSet {
+            historicalRows = nil
+            if selectedID != oldValue { lastDialogue.removeAll() }
+        }
     }
     private(set) var recordingID: String?
     var selected: SessionRecord? { selectedID.flatMap { records[$0] } }
@@ -44,6 +47,10 @@ final class SessionLibrary {
     @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private var positions: [String: Int] = [:]
     @ObservationIgnored private var previous: SessionRecord?
+    // v1 stores only the primary translation. Preserve both finalized captions on the
+    // just-ended dialogue screen without putting a second translation into the JSON.
+    @ObservationIgnored private var dialogueRows: [String: LiveRow] = [:]
+    @ObservationIgnored private var lastDialogue: [Int: LiveRow] = [:]
     @ObservationIgnored private var historicalRows: (language: String, rows: [LiveRow])?
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
     @ObservationIgnored private var pendingFinalization: Task<Void, Never>?
@@ -80,6 +87,17 @@ final class SessionLibrary {
         previous = selected
         var record = previous ?? SessionRecord(id: SessionRecord.newID(),
             title: SessionExport.defaultTitle(createdAtMs: now, rows: []), createdAtMs: now, updatedAtMs: now)
+        // A previous remux (or its JSON write) can have failed without producing text.
+        // Never let the next recording claim a slot with pending audio, even with audio off.
+        if previous != nil, let folder = store.audioDirectory(for: record.id) {
+            while ["aac.part", "part", "m4a"].contains(where: { suffix in
+                let name = "seg-\(record.segments.count).\(suffix)"
+                return FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path)
+            }) {
+                record.segments.append(.init(startedAtMs: record.updatedAtMs, endedAtMs: nil,
+                                             targetLanguage: targetLanguage, mode: "live_translate"))
+            }
+        }
         record.segments.append(.init(startedAtMs: now, targetLanguage: targetLanguage, mode: "live_translate"))
         record.updatedAtMs = now
         records[record.id] = record
@@ -96,6 +114,11 @@ final class SessionLibrary {
         var next = rows.lazy.compactMap { self.positions[$0.id] }.first ?? record.rows.count
         var changed = false
         for row in rows {
+            if row.speaker == "unknown" && row.sourceDone {
+                dialogueRows[row.id] = row
+            } else {
+                dialogueRows.removeValue(forKey: row.id)
+            }
             let position = positions[row.id]
             let old = position.map { record.rows[$0] }
             if let position { next = position + 1 }
@@ -181,6 +204,12 @@ final class SessionLibrary {
         }
         // Include any recoverable partial stream left by a failed remux in the storage total.
         if shouldRecordAudio || validAudio != nil { refreshAudioStorage() }
+        if selectedID == id {
+            for (key, row) in dialogueRows {
+                if let index = positions[key] { lastDialogue[index] = row }
+            }
+        }
+        dialogueRows.removeAll()
         positions.removeAll()
         previous = nil
         recordingID = nil
@@ -364,8 +393,14 @@ final class SessionLibrary {
             item.committed = true
             if row.kind == .break { item.marker = tr("marker_connection_break") }
             item.speaker = row.languages.speaker
+            if item.speaker == "unknown", let turn = lastDialogue[index] {
+                item.translationA = turn.translationADone ? turn.translationA : ""
+                item.translationB = turn.translationBDone ? turn.translationB : ""
+                item.translationADone = turn.translationADone
+                item.translationBDone = turn.translationBDone
+            }
             item.sourceLanguage = row.languages.source
-            item.targetLanguage = row.languages.target ?? selected.segments[row.segment].targetLanguage
+            item.targetLanguage = row.languages.target ?? (row.languages.speaker == nil ? selected.segments[row.segment].targetLanguage : nil)
             item.languageSwitch = row.languages.languageSwitch
             result.append(item)
         }

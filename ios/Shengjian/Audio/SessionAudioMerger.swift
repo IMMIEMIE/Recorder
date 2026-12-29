@@ -20,7 +20,8 @@ enum SessionAudioMerger {
 
     /// Returns ordered, path-validated, existing `.m4a` URLs for all valid audio segments in `session`.
     static func segmentURLs(for session: SessionRecord, store: SessionStore) -> [URL] {
-        SessionAudioTimeline(session: session, store: store, checkFileExists: true).entries.map(\.url)
+        let urls = SessionAudioTimeline(session: session, store: store, checkFileExists: true).entries.map(\.url)
+        return urls.count == session.segments.filter(\.hasValidAudio).count ? urls : []
     }
 
     /// Prepares an exportable `.m4a` URL for `session`:
@@ -106,14 +107,14 @@ enum SessionAudioMerger {
         for url in urls {
             let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             let tracks = try await asset.loadTracks(withMediaType: .audio)
-            guard let sourceTrack = tracks.first else { continue }
+            guard let sourceTrack = tracks.first else { throw SessionAudioError.noAudio }
             let trackRange = try await sourceTrack.load(.timeRange)
             let range: CMTimeRange
             if CMTimeGetSeconds(trackRange.duration) > 0 {
                 range = trackRange
             } else {
                 let assetDuration = try await asset.load(.duration)
-                guard CMTimeGetSeconds(assetDuration) > 0 else { continue }
+                guard CMTimeGetSeconds(assetDuration) > 0 else { throw SessionAudioError.noAudio }
                 range = CMTimeRange(start: .zero, duration: assetDuration)
             }
             try compositionTrack.insertTimeRange(range, of: sourceTrack, at: cursor)

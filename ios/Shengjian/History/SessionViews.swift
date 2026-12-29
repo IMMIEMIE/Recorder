@@ -240,6 +240,7 @@ struct SessionAudioPlayerBar: View {
     @State private var dragging = false
     @State private var dragMs: Double = 0
     @State private var exporting = false
+    @State private var saveTask: Task<Void, Never>?
     @State private var exportDocument: AudioExportDocument?
     @State private var exportTempDir: URL?
     @State private var showingFileExporter = false
@@ -373,34 +374,38 @@ struct SessionAudioPlayerBar: View {
             isPresented: $showingFileExporter,
             document: exportDocument,
             contentType: .mpeg4Audio,
-            defaultFilename: exportName
+            defaultFilename: exportDocument?.filename ?? exportName
         ) { result in
             cleanupTempExport()
             if case .failure = result {
                 exportError = tr("save_failed")
             }
         }
+        .onDisappear {
+            saveTask?.cancel()
+            saveTask = nil
+            exporting = false
+            if !showingFileExporter { cleanupTempExport() }
+        }
     }
 
     private func startAudioSave() {
         exportError = nil
         exporting = true
-        let session = self.session
-        let store = self.store
-        Task {
+        saveTask = Task { @MainActor [session, store] in
+            defer { exporting = false }
             do {
                 let prepared = try await SessionAudioMerger.prepareExportURL(for: session, store: store)
-                await MainActor.run {
-                    exporting = false
-                    exportDocument = AudioExportDocument(fileURL: prepared.url)
-                    exportTempDir = prepared.isTemporary ? prepared.url.deletingLastPathComponent() : nil
-                    showingFileExporter = true
+                let temporary = prepared.isTemporary ? prepared.url.deletingLastPathComponent() : nil
+                guard !Task.isCancelled else {
+                    if let temporary { try? FileManager.default.removeItem(at: temporary) }
+                    return
                 }
+                exportDocument = AudioExportDocument(fileURL: prepared.url, filename: SessionExport.audioFileName(session))
+                exportTempDir = temporary
+                showingFileExporter = true
             } catch {
-                await MainActor.run {
-                    exporting = false
-                    exportError = tr("audio_export_failed")
-                }
+                if !Task.isCancelled { exportError = tr("audio_export_failed") }
             }
         }
     }
@@ -433,7 +438,11 @@ struct AudioExportDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.mpeg4Audio] }
     let fileURL: URL
 
-    init(fileURL: URL) { self.fileURL = fileURL }
+    let filename: String?
+    init(fileURL: URL, filename: String? = nil) {
+        self.fileURL = fileURL
+        self.filename = filename
+    }
     init(configuration: ReadConfiguration) throws {
         throw CocoaError(.fileReadUnsupportedScheme)
     }

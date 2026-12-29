@@ -26,6 +26,7 @@ struct TranscriptScreen: View {
                     store: model.library.store,
                     player: model.audioPlayer
                 )
+                .id(selected.id)
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
             }

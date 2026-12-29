@@ -44,6 +44,9 @@ final class PhoneDuo {
     private var pending: [UUID] = []
     private var translationDeadline: Task<Void, Never>?
 
+    // Translation can complete before on-device recognition confirms the source. Interrupted
+    // drafts can remain visible for the conversation but must not reach session history.
+    private var unconfirmedSources = Set<UUID>()
     private var nextPacket = 0
     private var started = Date()
     private var turnOffset: Int64 = 0
@@ -197,6 +200,7 @@ final class PhoneDuo {
         library.finish()
         let endedID = reviewing ? nil : state.sessionID
         isolatedReply = nil
+        unconfirmedSources.removeAll()
         state = DuoSnapshot(endedSessionID: endedID)
         publish()
     }
@@ -371,6 +375,11 @@ final class PhoneDuo {
         guard finished || (!chunks.lines.isEmpty && (old != lines || readyCount != submitted)) else { return }
         submitted = finished ? 0 : readyCount
         state.lines.replaceSubrange(segmentStart..., with: lines)
+        if !chunks.lines.isEmpty {
+            unconfirmedSources.subtract(old.map(\.id))
+            // A real rollover confirms its text even when its last sentence needs more context.
+            if !finished { unconfirmedSources.formUnion(lines.map(\.id)) }
+        }
         recognitionDone = progress == .end
         // Recompute just the revisable tail. A new segment must not cancel
         // an earlier translation even if recognition is several rows ahead.
@@ -537,6 +546,7 @@ final class PhoneDuo {
     }
 
     private func save(_ lines: [DuoLine]) {
+        let lines = lines.filter { !unconfirmedSources.contains($0.id) }
         guard !lines.isEmpty else { return }
         if library.recordingID == nil {
             library.selectedID = nil
@@ -604,6 +614,7 @@ final class PhoneDuo {
         let earliest = pending.first.flatMap { id in state.lines.firstIndex { $0.id == id } }
         let count = min(state.lines.count - 200, segmentStart, earliest ?? segmentStart)
         guard count > 0 else { return }
+        unconfirmedSources.subtract(state.lines.prefix(count).map(\.id))
         state.lines.removeFirst(count)
         segmentStart -= count
     }

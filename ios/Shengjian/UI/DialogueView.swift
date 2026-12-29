@@ -114,17 +114,19 @@ private struct DialoguePane: View {
     }
 
     private func unknownContent(for row: LiveRow) -> (text: String, streamingPlaceholder: Bool) {
-        let rawTranslation = seat == "A" ? row.translationA : row.translationB
+        let a = row.translationA.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = row.translationB.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTranslation = seat == "A" ? a : b
         let rawDone = seat == "A" ? row.translationADone : row.translationBDone
-        let historyFallback = row.translationA.isEmpty && row.translationB.isEmpty && row.targetLanguage == language
-            ? row.translation : ""
+        let historyFallback = a.isEmpty && b.isEmpty && row.targetLanguage == language
+            ? row.translation.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let translated = rawTranslation.isEmpty ? historyFallback : rawTranslation
         if !translated.isEmpty {
             return (translated, false)
         }
-        let done = rawDone || (row.translationA.isEmpty && row.translationB.isEmpty && row.translationDone)
+        let done = rawDone || (a.isEmpty && b.isEmpty && row.translationDone)
         if done {
-            let fallback = row.source.isEmpty ? row.translation : row.source
+            let fallback = row.source.trimmingCharacters(in: .whitespacesAndNewlines)
             return (fallback.isEmpty ? tr("dialogue_translating_partner") : fallback, fallback.isEmpty)
         }
         if !row.source.isEmpty {

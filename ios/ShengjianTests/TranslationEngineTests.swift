@@ -141,7 +141,7 @@ final class TranslationEngineTests: XCTestCase {
         XCTAssertTrue(turns.release(healthy: [true, true]).isEmpty)
     }
 
-    func testWeakShortUtteranceNeedsUnambiguousScriptAgreement() {
+    func testWeakShortUtteranceUsesScriptUnlessAnotherLanguageLeads() {
         func speaker(_ pair: (String, String), hint: String) -> String? {
             let turns = DialogueTurns(pair, identifySingle: { _ in (hint, 0.308) })
             let greeting = LiveRow(id: "1", startMs: 0, source: "Hello world.", sourceDone: true)
@@ -150,7 +150,61 @@ final class TranslationEngineTests: XCTestCase {
         XCTAssertEqual(speaker(("en", "zh"), hint: "en"), "A")
         XCTAssertEqual(speaker(("en", "fr"), hint: "en"), "unknown")
         XCTAssertEqual(speaker(("en", "zh"), hint: "fr"), "unknown")
-        XCTAssertEqual(speaker(("en", "zh"), hint: "zh"), "unknown")
+        XCTAssertEqual(speaker(("en", "zh"), hint: "zh"), "A")
+    }
+
+    func testThirdLanguageAndThresholdBoundaries() {
+        func check(_ pair: (String, String), _ source: String, _ distribution: [String: Double],
+                   _ a: String, _ b: String, _ speaker: String, _ language: String?) {
+            let turns = DialogueTurns(pair, identify: { _ in distribution })
+            _ = turns.observe(LiveRow(id: "a", startMs: 0, source: source, translation: a,
+                                      sourceDone: true, translationDone: true), side: 0)
+            let row = turns.observe(LiveRow(id: "b", startMs: 10, source: source, translation: b,
+                                           sourceDone: true, translationDone: true), side: 1)
+            XCTAssertEqual(row.speaker, speaker, source)
+            XCTAssertEqual(row.sourceLanguage, language, source)
+            XCTAssertEqual(row.translationA, a)
+            XCTAssertEqual(row.translationB, b)
+            XCTAssertTrue(turns.store(Data([0]), for: "a"))
+            XCTAssertTrue(turns.store(Data([1]), for: "b"))
+            XCTAssertEqual(turns.release(healthy: [true, true]), speaker == "A" ? [Data([1])] : [], source)
+        }
+        check(("zh", "en"), "Hola", ["es": 0.45, "en": 0.10], "你好", "", "unknown", nil)
+        check(("zh", "en"), "Hola", ["es": 0.45, "en": 0.10], "你好", "Hola", "unknown", nil)
+        check(("zh", "ja"), "Hello", [:], "", "こんにちは", "unknown", nil)
+        check(("ja", "en"), "今天天气很好", ["zh": 0.99], "今日はいい天気です", "", "unknown", "zh")
+        check(("zh", "en"), "東京", ["ja": 0.99], "东京", "Tokyo", "unknown", "ja")
+        check(("en", "fr"), "C++", [:], "C", "langage", "unknown", nil)
+        check(("zh", "ja"), "开会", ["zh": 0.42, "ja": 0.34], "", "", "A", "zh")
+        check(("zh", "ja"), "开会", ["zh": Double(Float(0.42)), "ja": Double(Float(0.34))], "", "", "A", "zh")
+
+        let turns = DialogueTurns(("zh", "ja"), identify: { _ in ["en": 0.99] })
+        _ = turns.observe(LiveRow(id: "a", startMs: 0, source: "  ", translation: " \n", sourceDone: true), side: 0)
+        let row = turns.observe(LiveRow(id: "b", startMs: 10, source: "Hello", translation: "こんにちは",
+                                       sourceDone: true, translationDone: true), side: 1)
+        XCTAssertEqual(row.source, "Hello")
+        XCTAssertEqual(row.translation, "こんにちは")
+        XCTAssertTrue(row.translationDone)
+        XCTAssertEqual(row.targetLanguage, "ja")
+    }
+
+    func testInterruptedSourceDiscardsPendingAndLateAudio() {
+        for earlyClip in [false, true] {
+            let turns = DialogueTurns(("zh", "en"), identify: { _ in ["zh": 0.99] })
+            var source = LiveRow(id: "a", startMs: 0, source: "你好")
+            _ = turns.observe(source, side: 0)
+            _ = turns.observe(LiveRow(id: "b", startMs: 10, source: "你好", translation: "Hello",
+                                      sourceDone: true, translationDone: true), side: 1)
+            if earlyClip { XCTAssertTrue(turns.store(Data([1]), for: "b")) }
+            source.incomplete = true
+            _ = turns.observe(source, side: 0)
+            XCTAssertTrue(turns.release(healthy: [true, true]).isEmpty)
+            source.sourceDone = true
+            source.incomplete = false
+            _ = turns.observe(source, side: 0)
+            XCTAssertTrue(turns.store(Data([2]), for: "b"))
+            XCTAssertTrue(turns.release(healthy: [true, true]).isEmpty)
+        }
     }
 
     func testDirectedConfigurationPreservesZhenOnlyForChineseEnglishPair() {

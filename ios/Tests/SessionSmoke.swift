@@ -46,6 +46,14 @@ extension EngineSmoke {
         }
         print("PASS iOS history · 12 byte-for-byte exports, titles, filenames and v1 audio metadata")
 
+        var reducer = SonioxTokenReducer()
+        _ = reducer.consume([["text": "confirmed", "is_final": true],
+                             ["text": " draft", "is_final": false],
+                             ["text": "preview", "translation_status": "translation", "is_final": false]])
+        let closed = reducer.finishAll()
+        try check(closed.count == 1 && closed[0].source == "confirmed" && closed[0].translation.isEmpty,
+                  "only confirmed Soniox tokens survive disconnect")
+
         let fm = FileManager.default
         let id = SessionRecord.newID()
         let root = fm.temporaryDirectory.appendingPathComponent("ios-audio-\(id)", isDirectory: true)
@@ -96,13 +104,31 @@ extension EngineSmoke {
         try check(await recorder.finish() == nil, "read-only destination")
         _ = await SessionAudioRecovery.recoverAndClean(store: store)
         try check(fm.fileExists(atPath: part.path), "preserve ADTS after transient failure")
+        library.selectedID = id
+        library.saveAudio = false
+        library.begin(targetLanguage: "zh")
+        try check(library.activeSegmentIndex == 2, "failed remux reserves its segment even with recording off")
+        let unknown = LiveRow(id: "third", startMs: 0, source: "meeting", translation: "会议",
+                              sourceDone: true, translationDone: true, committed: true, speaker: "unknown",
+                              sourceLanguage: "en", targetLanguage: "zh", translationA: "会议",
+                              translationADone: true, translationB: "会議", translationBDone: true)
+        library.update(rows: [unknown])
+        library.finish()
+        await library.waitForIO()
+        let caption = library.transcript(live: []).last
+        try check(caption?.translationA == "会议" && caption?.translationB == "会議", "two captions survive stop")
+        let history = try String(decoding: library.selected!.encoded(), as: UTF8.self)
+        try check(!history.contains("会議"), "v1 only persists the owner's translation")
+        library.saveAudio = true
         try check(!fm.fileExists(atPath: share.path), "startup removes stale shares")
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
         let bytes = try Data(contentsOf: part)
         try bytes.dropLast(3).write(to: part)
         _ = await SessionAudioRecovery.recoverAndClean(store: store)
-        guard let resumed = store.load(id: id), resumed.segments.count == 2,
-              let last = resumed.segments.last, let duration = last.audioDurationMs else { throw Failure("recover second segment") }
+        guard let resumed = store.load(id: id), resumed.segments.count == 3,
+              let duration = resumed.segments[1].audioDurationMs else { throw Failure("recover second segment") }
+        let last = resumed.segments[1]
+        try check(!resumed.segments[2].hasValidAudio && resumed.rows.last?.segment == 2, "recovery cannot attach old audio to later text")
         try check(last.endedAtMs == last.startedAtMs + duration && duration > 1_000, "recovered segment end")
         try check(!fm.fileExists(atPath: part.path), "remove recovered ADTS")
         let merged = try await SessionAudioMerger.prepareFriendlyShareURL(for: resumed, store: store)

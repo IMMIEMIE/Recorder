@@ -161,7 +161,8 @@ final class DialogueTurns {
     }
 
     private static let latinLanguageCodes: Set<String> = ["en", "fr", "de", "es"]
-    private static let eps = 1e-9
+    // Allow for Float classifier scores promoted to Double on Android.
+    private static let eps = 1e-7
 
     private let language: [String]
     private var turns: [Turn] = []
@@ -218,10 +219,14 @@ final class DialogueTurns {
             }
         }
         turn.sides[side] = row
+        // Interrupted Gemini source text will never finalize. Quarantine the whole turn
+        // immediately, including clips delivered after this update.
+        if row.incomplete && !row.sourceDone { discardAudio(for: turn) }
 
         let decision = resolve(turn)
         let own = decision.sender ?? 0
-        let sourceRow = turn.sides[own]?.source.isEmpty == false ? turn.sides[own] : turn.sides[1 - own]
+        let sourceRow = turn.sides[own]?.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? turn.sides[own] : turn.sides[1 - own]
         let translationA = turn.sides[0]?.translation ?? ""
         let translationADone = turn.sides[0]?.translationDone == true
         let translationB = turn.sides[1]?.translation ?? ""
@@ -237,12 +242,12 @@ final class DialogueTurns {
             primaryTranslationDone = receiving?.translationDone == true
             primaryCommitted = receiving?.committed == true
             primaryTargetLanguage = language[1 - sender]
-        } else if !translationA.isEmpty {
+        } else if !translationA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             primaryTranslation = translationA
             primaryTranslationDone = translationADone
             primaryCommitted = turn.sides[0]?.committed == true
             primaryTargetLanguage = language[0]
-        } else if !translationB.isEmpty {
+        } else if !translationB.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             primaryTranslation = translationB
             primaryTranslationDone = translationBDone
             primaryCommitted = turn.sides[1]?.committed == true
@@ -284,13 +289,24 @@ final class DialogueTurns {
         return true
     }
 
+    private func discardAudio(for turn: Turn) {
+        for row in turn.sides.compactMap({ $0 }) {
+            bytes -= clips.removeValue(forKey: row.id)?.count ?? 0
+        }
+        turn.played = true
+    }
+
     func release(healthy: [Bool]) -> [Data] {
         guard !clips.isEmpty else { return [] }
         var output: [Data] = []
         for turn in turns where !turn.played {
             let sides = turn.sides
+            if sides.contains(where: { $0?.incomplete == true && $0?.sourceDone == false }) {
+                discardAudio(for: turn)
+                continue
+            }
             guard sides.indices.allSatisfy({ index in
-                guard let row = sides[index], !row.source.isEmpty else { return !healthy[index] }
+                guard let row = sides[index], !row.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return !healthy[index] }
                 return row.sourceDone
             }) else { continue }
 
@@ -299,10 +315,7 @@ final class DialogueTurns {
                 if decision.awaitingTieBreaker && healthy.allSatisfy({ $0 }) {
                     continue
                 }
-                for row in sides.compactMap({ $0 }) {
-                    bytes -= clips.removeValue(forKey: row.id)?.count ?? 0
-                }
-                turn.played = true
+                discardAudio(for: turn)
                 continue
             }
 
@@ -402,9 +415,13 @@ final class DialogueTurns {
         let topOtherScore = topOther?.value ?? 0.0
 
         // D1: Clear third-party language protection -> keep unknown for #86 dual-side display.
-        if let otherLang = topOtherLang, !hasPairExclusiveMatrix {
-            if (topOtherScore + Self.eps >= 0.75 && pairSum < 0.25)
-                || (topOtherScore + Self.eps >= 0.60 && pairSum < 0.15 && scriptVote == nil) {
+        // Pure Han is shared by Chinese and Japanese, so a confident out-of-pair
+        // classification of one cannot be assigned to the other solely by script.
+        let otherHan = mergedProfile.isHanMatrix && mergedProfile.latinWords == 0
+            && (topOtherLang == "zh" || topOtherLang == "ja")
+        if let otherLang = topOtherLang, !hasPairExclusiveMatrix || otherHan {
+            if (topOtherScore + Self.eps >= 0.75 && pairSum + Self.eps < 0.25)
+                || (topOtherScore + Self.eps >= 0.60 && pairSum + Self.eps < 0.15 && scriptVote == nil) {
                 return Decision(sender: nil, sourceLanguage: otherLang, awaitingTieBreaker: false)
             }
         }
@@ -423,7 +440,7 @@ final class DialogueTurns {
         }
 
         // D3a: Relative in-pair lead and cross-script interference resistance.
-        if topOtherScore < 0.75 {
+        if topOtherScore + Self.eps < 0.75 {
             let hiIdx = scoreA >= scoreB ? 0 : 1
             let hiCode = language[hiIdx]
             let hiScore = hiIdx == 0 ? scoreA : scoreB
@@ -467,8 +484,12 @@ final class DialogueTurns {
         }
 
         // D4: Translation difference tie-breaker (T1 / T2).
-        let hasLetters = (profile0.totalLetters + profile1.totalLetters) > 0
-        let tieBreakerEligible = hasLetters && (topOtherScore < 0.60 || hasPairExclusiveMatrix)
+        // Translation differences can only resolve ties within the pair. An unrelated
+        // script or a stronger third-language candidate must leave both lanes silent.
+        let pairScript = hasPairExclusiveMatrix || (mergedProfile.isLatinMatrix
+            && (Self.latinLanguageCodes.contains(langA) || Self.latinLanguageCodes.contains(langB)))
+        let tieBreakerEligible = pairScript && topOtherScore <= max(scoreA, scoreB) + Self.eps
+            && (topOtherScore + Self.eps < 0.60 || hasPairExclusiveMatrix)
         if tieBreakerEligible, let s0 = side0, let s1 = side1 {
             if s0.sourceDone && s1.sourceDone && s0.translationDone && s1.translationDone {
                 if let winner = resolveByTranslations(
@@ -516,7 +537,7 @@ final class DialogueTurns {
                 trans: trans1, normTrans: normT1,
                 source: effectiveS1, normSource: effectiveNormS1,
                 targetLang: langB, echo: lane1Echo
-            ) && scoreB < 0.60 {
+            ) && scoreB + Self.eps < 0.60 {
                 return 0
             }
             return nil
@@ -527,7 +548,7 @@ final class DialogueTurns {
                 trans: trans0, normTrans: normT0,
                 source: effectiveS0, normSource: effectiveNormS0,
                 targetLang: langA, echo: lane0Echo
-            ) && scoreA < 0.60 {
+            ) && scoreA + Self.eps < 0.60 {
                 return 1
             }
             return nil
@@ -548,10 +569,10 @@ final class DialogueTurns {
             targetLang: langB, echo: lane1Echo
         )
 
-        if lane0Echo && lane1Translated && !lane1Echo && scoreB < 0.60 {
+        if lane0Echo && lane1Translated && !lane1Echo && scoreB + Self.eps < 0.60 {
             return 0
         }
-        if lane1Echo && lane0Translated && !lane0Echo && scoreA < 0.60 {
+        if lane1Echo && lane0Translated && !lane0Echo && scoreA + Self.eps < 0.60 {
             return 1
         }
         return nil
@@ -606,8 +627,8 @@ final class DialogueTurns {
     }
 
     private static func charJaccard(_ lhs: String, _ rhs: String) -> Double {
-        let a = Set(lhs)
-        let b = Set(rhs)
+        let a = Set(lhs.unicodeScalars)
+        let b = Set(rhs.unicodeScalars)
         let union = a.union(b)
         guard !union.isEmpty else { return 1.0 }
         return Double(a.intersection(b).count) / Double(union.count)

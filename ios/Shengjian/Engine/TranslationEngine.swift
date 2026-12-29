@@ -378,7 +378,7 @@ final class TranslationEngine {
             return
         case .update(let update):
             lane.bindTarget(update.segmentID)
-            if update.sourceDone {
+            if update.sourceDone || update.incomplete {
                 lane.speaking.remove(update.segmentID)
             } else if lane.config.profile.protocolID != LiveServiceProfile.qwenProtocolID {
                 lane.speaking.insert(update.segmentID)

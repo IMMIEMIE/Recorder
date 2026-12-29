@@ -2,6 +2,15 @@ import XCTest
 @testable import Shengjian
 
 final class TurnTranscriptTests: XCTestCase {
+    func testEmptyFinalNeverCommitsTheLastPreview() {
+        var transcript = TurnSpeech.Transcript()
+        XCTAssertTrue(transcript.update("preview"))
+        XCTAssertEqual(transcript.confirmedText(for: ""), "")
+        XCTAssertEqual(transcript.confirmedText(for: "…"), "")
+        XCTAssertTrue(transcript.update("confirmed"))
+        XCTAssertEqual(transcript.confirmedText(for: "confirmed"), "confirmed")
+    }
+
     func testSeparateWordTimeRangesAreOneQuestion() {
         var transcript = TurnSpeech.Transcript()
         XCTAssertTrue(transcript.update("where", span: 0..<0.4))
