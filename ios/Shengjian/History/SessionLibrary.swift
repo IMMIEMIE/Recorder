@@ -1,26 +1,41 @@
 import Foundation
 import Observation
+#if canImport(UIKit)
 import UIKit
+#endif
 
 /// The selection follows the reader. Incoming audio always belongs to recordingID, even while the
 /// reader searches history or opens another session. All disk work is ordered on a single queue.
 @MainActor @Observable
 final class SessionLibrary {
     private static let saveKey = "sessions.persist.enabled"
+    private static let saveAudioKey = "sessions.audio.enabled"
     private let defaults: UserDefaults
-    private let store: SessionStore
+    let store: SessionStore
     private let io = DispatchQueue(label: "shengjian.sessions", qos: .utility)
     private var records: [String: SessionRecord] = [:]
     private(set) var loaded = false
+    private(set) var audioStorageBytes: Int64 = 0
     var error: String?
     var saveSessions: Bool {
         didSet { defaults.set(saveSessions, forKey: Self.saveKey) }
     }
+    var saveAudio: Bool {
+        didSet { defaults.set(saveAudio, forKey: Self.saveAudioKey) }
+    }
+    /// Original audio is only written when both session persistence and original audio recording are enabled.
+    var shouldRecordAudio: Bool { saveSessions && saveAudio }
     var selectedID: String? {
         didSet { historicalRows = nil }
     }
     private(set) var recordingID: String?
     var selected: SessionRecord? { selectedID.flatMap { records[$0] } }
+
+    /// Index of the active segment being recorded, or nil when not recording.
+    var activeSegmentIndex: Int? {
+        guard let id = recordingID, let record = records[id], !record.segments.isEmpty else { return nil }
+        return record.segments.count - 1
+    }
 
     /// Temporary sessions must never be implicitly written later by renaming or resuming one.
     @ObservationIgnored private var memoryOnly = Set<String>()
@@ -28,17 +43,43 @@ final class SessionLibrary {
     @ObservationIgnored private var positions: [String: Int] = [:]
     @ObservationIgnored private var previous: SessionRecord?
     @ObservationIgnored private var historicalRows: (language: String, rows: [LiveRow])?
+    @ObservationIgnored private var recoveryTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingFinalizations: [Task<Void, Never>] = []
 
     init(store: SessionStore = SessionStore(), defaults: UserDefaults = .standard) {
         self.store = store
         self.defaults = defaults
         self.saveSessions = defaults.object(forKey: Self.saveKey) as? Bool ?? true
+        self.saveAudio = defaults.object(forKey: Self.saveAudioKey) as? Bool ?? true
         io.async { [weak self] in
             let list = store.list()
+            let bytes = store.totalAudioBytes()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 for file in list where self.records[file.id] == nil { self.records[file.id] = file }
+                self.audioStorageBytes = bytes
                 self.loaded = true
+                self.scheduleStartupRecovery()
+            }
+        }
+    }
+
+    private func scheduleStartupRecovery() {
+        let store = self.store
+        let activeIDs = recordingID.map { Set([$0]) } ?? []
+        recoveryTask = Task.detached(priority: .utility) { [weak self] in
+            let report = await SessionAudioRecovery.recoverAndClean(store: store, activeSessionIDs: activeIDs)
+            let refreshed = report.recoveredSessionIDs.isEmpty ? nil : store.list()
+            let bytes = store.totalAudioBytes()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if let refreshed {
+                    for file in refreshed where file.id != self.recordingID {
+                        self.records[file.id] = file
+                    }
+                    self.historicalRows = nil
+                }
+                self.audioStorageBytes = bytes
             }
         }
     }
@@ -87,7 +128,11 @@ final class SessionLibrary {
         }
         guard changed else { return }
         if !record.titleEdited {
-            record.title = SessionExport.defaultTitle(createdAtMs: record.createdAtMs, rows: record.rows)
+            record.title = SessionExport.defaultTitle(
+                createdAtMs: record.createdAtMs,
+                rows: record.rows,
+                hasAudio: record.hasAudio
+            )
         }
         record.updatedAtMs = SessionRecord.nowMs()
         records[id] = record
@@ -107,12 +152,14 @@ final class SessionLibrary {
         if let id = recordingID, let record = records[id] { save(record) }
     }
 
-    func finish() {
+    func finish(segmentAudio: RecordedSegmentAudio? = nil) {
         guard let id = recordingID, var record = records[id] else { return }
         pending?.cancel()
         pending = nil
-        if positions.isEmpty {
-            // A canceled connection should not create a blank session or alter an earlier segment.
+        let validAudio = segmentAudio.flatMap { $0.durationMs > 0 && !$0.relativePath.isEmpty ? $0 : nil }
+
+        if positions.isEmpty && validAudio == nil {
+            // A canceled connection with neither finalized text nor valid audio should not create a blank session.
             if var original = previous {
                 original.title = record.title
                 original.titleEdited = record.titleEdited
@@ -123,10 +170,25 @@ final class SessionLibrary {
                 if selectedID == id { selectedID = nil }
             }
         } else {
+            let lastIndex = record.segments.count - 1
             record.updatedAtMs = SessionRecord.nowMs()
-            record.segments[record.segments.count - 1].endedAtMs = record.updatedAtMs
+            record.segments[lastIndex].endedAtMs = record.updatedAtMs
+            if let validAudio {
+                record.segments[lastIndex].audioFile = validAudio.relativePath
+                record.segments[lastIndex].audioDurationMs = validAudio.durationMs
+                record.segments[lastIndex].audioMime = validAudio.mimeType
+            }
+            if !record.titleEdited {
+                record.title = SessionExport.defaultTitle(
+                    createdAtMs: record.createdAtMs,
+                    rows: record.rows,
+                    hasAudio: record.hasAudio
+                )
+            }
+            if !saveSessions { memoryOnly.insert(id) }
             records[id] = record
             save(record)
+            if validAudio != nil { refreshAudioStorage() }
         }
         positions.removeAll()
         previous = nil
@@ -138,7 +200,9 @@ final class SessionLibrary {
         guard var record = records[id] else { return }
         let clean = SessionExport.clean(title)
         record.titleEdited = !clean.isEmpty
-        record.title = clean.isEmpty ? SessionExport.defaultTitle(createdAtMs: record.createdAtMs, rows: record.rows) : clean
+        record.title = clean.isEmpty
+            ? SessionExport.defaultTitle(createdAtMs: record.createdAtMs, rows: record.rows, hasAudio: record.hasAudio)
+            : clean
         records[id] = record
         if id == recordingID && positions.isEmpty {
             if var original = previous {
@@ -155,7 +219,7 @@ final class SessionLibrary {
     func delete(id: String) {
         guard id != recordingID, let file = records.removeValue(forKey: id) else { return }
         if selectedID == id { selectedID = nil }
-        perform({ try $0.delete(id: id) }, onFailure: { $0.records[id] = file })
+        perform({ try $0.delete(id: id) }, refreshAudio: true, onFailure: { $0.records[id] = file })
     }
 
     func deleteAll() {
@@ -163,14 +227,62 @@ final class SessionLibrary {
         records.removeAll()
         selectedID = nil
         memoryOnly.removeAll()
-        perform({ try $0.deleteAll() }, onFailure: { $0.reloadAfterDeletionFailure() })
+        audioStorageBytes = 0
+        perform({ try $0.deleteAll() }, refreshAudio: true, onFailure: { $0.reloadAfterDeletionFailure() })
+    }
+
+    /// Removes all original audio files while retaining text transcripts.
+    /// Audio-only sessions with no text rows left are also removed.
+    func clearAllAudio() {
+        guard loaded, recordingID == nil else { return }
+        var updated: [String: SessionRecord] = [:]
+        for (id, var record) in records {
+            let hadAudioFields = record.segments.contains {
+                $0.audioFile != nil || $0.audioDurationMs != nil || $0.audioMime != nil
+            }
+            if hadAudioFields {
+                for idx in record.segments.indices {
+                    record.segments[idx].audioFile = nil
+                    record.segments[idx].audioDurationMs = nil
+                    record.segments[idx].audioMime = nil
+                }
+                if !record.hasContent {
+                    if selectedID == id { selectedID = nil }
+                    continue
+                }
+                if !record.titleEdited {
+                    record.title = SessionExport.defaultTitle(
+                        createdAtMs: record.createdAtMs,
+                        rows: record.rows,
+                        hasAudio: false
+                    )
+                }
+            }
+            updated[id] = record
+        }
+        records = updated
+        historicalRows = nil
+        audioStorageBytes = 0
+        perform({ _ = try $0.clearAllAudio() }, refreshAudio: true, onFailure: { $0.reloadAfterDeletionFailure() })
+    }
+
+    func refreshAudioStorage() {
+        io.async { [store, weak self] in
+            let bytes = store.totalAudioBytes()
+            DispatchQueue.main.async { [weak self] in
+                self?.audioStorageBytes = bytes
+            }
+        }
     }
 
     private func reloadAfterDeletionFailure() {
         io.async { [store, weak self] in
             let remaining = store.list()
+            let bytes = store.totalAudioBytes()
             DispatchQueue.main.async { [weak self] in
-                for file in remaining { self?.records[file.id] = file }
+                guard let self else { return }
+                for file in remaining { self.records[file.id] = file }
+                self.audioStorageBytes = bytes
             }
         }
     }
@@ -181,13 +293,21 @@ final class SessionLibrary {
     }
 
     private func perform(_ action: @escaping (SessionStore) throws -> Void,
+                         refreshAudio: Bool = false,
                          onFailure: @escaping (SessionLibrary) -> Void = { _ in }) {
+        #if canImport(UIKit)
         let task = UIApplication.shared.beginBackgroundTask(withName: "Session history")
+        #endif
         io.async { [store, weak self] in
             let result = Result { try action(store) }
+            let bytes = refreshAudio ? store.totalAudioBytes() : nil
             DispatchQueue.main.async { [weak self] in
+                #if canImport(UIKit)
                 if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
-                if let self, case .failure(let failure) = result {
+                #endif
+                guard let self else { return }
+                if let bytes { self.audioStorageBytes = bytes }
+                if case .failure(let failure) = result {
                     onFailure(self)
                     self.error = tr("err_session_save_failed", failure.localizedDescription)
                 }
@@ -195,11 +315,39 @@ final class SessionLibrary {
         }
     }
 
-    // For tests and callers that need to observe the file immediately after flushing.
+    /// Registers an asynchronous audio-finalization task so `waitForIO()` can deterministically wait for it.
+    func trackPendingFinalization(_ task: Task<Void, Never>) {
+        pendingFinalizations.append(task)
+    }
+
+    // For tests and callers that need to observe the file immediately after flushing or recovery.
     func waitForIO() async {
+        while !pendingFinalizations.isEmpty {
+            let batch = pendingFinalizations
+            pendingFinalizations.removeAll()
+            for task in batch { await task.value }
+        }
         await withCheckedContinuation { continuation in
             io.async { DispatchQueue.main.async { continuation.resume() } }
         }
+        if let recovery = recoveryTask {
+            await recovery.value
+        }
+        await withCheckedContinuation { continuation in
+            io.async { DispatchQueue.main.async { continuation.resume() } }
+        }
+    }
+
+    /// Maps a rendered historical `LiveRow` back to its stored `(segment, offsetMs)` for tap-to-seek.
+    func audioLocation(for row: LiveRow) -> (segment: Int, offsetMs: Int64)? {
+        guard let selected, selected.id != recordingID else { return nil }
+        let prefix = "history-\(selected.id)-"
+        guard row.id.hasPrefix(prefix),
+              let index = Int(row.id.dropFirst(prefix.count)),
+              selected.rows.indices.contains(index) else { return nil }
+        let stored = selected.rows[index]
+        guard stored.kind == .text else { return nil }
+        return (stored.segment, stored.offsetMs)
     }
 
     func transcript(live: [LiveRow]) -> [LiveRow] {

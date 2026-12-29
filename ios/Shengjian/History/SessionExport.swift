@@ -73,17 +73,26 @@ enum SessionExport {
     // MARK: Titles and file names
 
     /// Used until the user renames a session: time plus the first 20 code points of the first source text.
-    static func defaultTitle(createdAtMs: Int64, rows: [SessionRecord.Row], zone: TimeZone = .current) -> String {
+    static func defaultTitle(createdAtMs: Int64, rows: [SessionRecord.Row], hasAudio: Bool = false, zone: TimeZone = .current) -> String {
         let first = rows.lazy.filter { $0.kind == .text }.map { clean($0.source) }.first { !$0.isEmpty } ?? ""
-        return stamp(createdAtMs, "MM-dd HH:mm", zone: zone) + " " + (first.isEmpty ? "新会话" : prefix(first, codePoints: 20))
+        let fallback = hasAudio ? "录音会话" : "新会话"
+        return stamp(createdAtMs, "MM-dd HH:mm", zone: zone) + " " + (first.isEmpty ? fallback : prefix(first, codePoints: 20))
     }
 
-    static func fileName(_ session: SessionRecord, format: SessionExportFormat, zone: TimeZone = .current) -> String {
+    private static func baseFileName(_ session: SessionRecord, zone: TimeZone) -> String {
         let forbidden = Set("/\\:*?\"<>|".unicodeScalars)
         let replaced = string(session.title.unicodeScalars.map { forbidden.contains($0) || $0.value < 0x20 || $0.value == 0x7F ? "_" : $0 })
         let title = string(strip(Array(clean(replaced).unicodeScalars.prefix(50))))
         let date = stamp(session.createdAtMs, "yyyy-MM-dd HH-mm", zone: zone)
-        return title.isEmpty ? "声笺 \(date).\(format.fileExtension)" : "声笺 \(date) \(title).\(format.fileExtension)"
+        return title.isEmpty ? "声笺 \(date)" : "声笺 \(date) \(title)"
+    }
+
+    static func fileName(_ session: SessionRecord, format: SessionExportFormat, zone: TimeZone = .current) -> String {
+        "\(baseFileName(session, zone: zone)).\(format.fileExtension)"
+    }
+
+    static func audioFileName(_ session: SessionRecord, zone: TimeZone = .current) -> String {
+        "\(baseFileName(session, zone: zone)).m4a"
     }
 
     // MARK: Rendering

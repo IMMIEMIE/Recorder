@@ -9,6 +9,9 @@ struct TranscriptScreen: View {
 
     var body: some View {
         let rows = model.transcript
+        let selected = model.library.selected
+        let showAudioPlayer = selected.map { $0.id != model.library.recordingID && $0.hasAudio } ?? false
+        let audioSyncKey = "\(selected?.id ?? "")|\(model.library.recordingID ?? "")|\(selected?.totalAudioDurationMs ?? 0)|\(selected?.segments.count ?? 0)"
         VStack(spacing: 0) {
             SessionBanner(model: model)
             if model.readingOther {
@@ -16,6 +19,15 @@ struct TranscriptScreen: View {
                     model.library.selectedID = model.library.recordingID
                     if model.dialogue { model.navigate(.dialogue) }
                 }.buttonStyle(.glass).padding(.top, 8)
+            }
+            if showAudioPlayer, let selected {
+                SessionAudioPlayerBar(
+                    session: selected,
+                    store: model.library.store,
+                    player: model.audioPlayer
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
             }
             if model.active && model.options.floating && !model.preparing && !model.readingOther && model.tab == .translate {
                 InlineCaptions(captions: model.captions)
@@ -31,7 +43,13 @@ struct TranscriptScreen: View {
                 welcome
             } else {
                 FollowScroll(rows: rows, trimmed: model.active && !model.readingOther && model.engine.trimmed) { row in
-                    CaptionRow(row: row, date: model.library.startDate(for: row)) { text in
+                    let seekAction: (() -> Void)? = {
+                        guard showAudioPlayer,
+                              let loc = model.library.audioLocation(for: row),
+                              model.audioPlayer.timeline.hasAudio(forSegment: loc.segment) else { return nil }
+                        return { model.audioPlayer.seekToRow(segment: loc.segment, offsetMs: loc.offsetMs) }
+                    }()
+                    CaptionRow(row: row, date: model.library.startDate(for: row), onSeek: seekAction) { text in
                         UIPasteboard.general.string = text
                         copiedTask?.cancel()
                         copied = true
@@ -52,6 +70,14 @@ struct TranscriptScreen: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { controls }
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: audioSyncKey) {
+            if showAudioPlayer, let selected {
+                model.audioPlayer.load(session: selected, store: model.library.store)
+            } else {
+                model.audioPlayer.unload()
+            }
+        }
+        .onDisappear { model.audioPlayer.stop() }
         .sheet(isPresented: $languageSheet) {
             NavigationStack {
                 List {
@@ -84,8 +110,12 @@ struct TranscriptScreen: View {
             }
             if model.active && !model.readingOther {
                 Text(tr("floating_waiting_audio"))
-            } else if model.library.selectedID != nil || model.readingOther {
-                Text(tr(model.readingOther ? "other_recording" : "empty_session"))
+            } else if model.readingOther {
+                Text(tr("other_recording"))
+            } else if let selected = model.library.selected {
+                Text(tr(selected.hasAudio ? "audio_only_session_hint" : "empty_session"))
+            } else if model.library.selectedID != nil {
+                Text(tr("empty_session"))
             } else if !model.configuredHere {
                 Text(tr("setup_hint"))
             } else {
