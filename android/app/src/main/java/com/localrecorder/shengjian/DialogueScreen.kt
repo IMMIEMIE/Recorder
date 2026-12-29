@@ -138,6 +138,7 @@ internal fun DialogueScreen(
                 rotation = topRotation,
                 invertedDialog = facing,
                 enabled = canEdit,
+                active = active,
                 background = colors.surfaceContainerLow,
                 pillColor = colors.surfaceContainerLowest,
                 ownBubbleColor = colors.surfaceContainerHigh,
@@ -280,6 +281,7 @@ internal fun DialogueScreen(
                 rotation = 0f,
                 invertedDialog = false,
                 enabled = canEdit,
+                active = active,
                 background = colors.surface,
                 pillColor = colors.surfaceContainerLow,
                 ownBubbleColor = colors.secondaryContainer,
@@ -303,6 +305,7 @@ private fun DialoguePanel(
     rotation: Float,
     invertedDialog: Boolean,
     enabled: Boolean,
+    active: Boolean,
     background: Color,
     pillColor: Color,
     ownBubbleColor: Color,
@@ -315,7 +318,16 @@ private fun DialoguePanel(
     val colors = MaterialTheme.colorScheme
     val name = LiveTranslateConfig.LANGUAGES.firstOrNull { it.first == language }?.second ?: language
     val visible = remember(rows, side) {
-        rows.filter { row -> if (row.speaker == side || row.speaker == "unknown") row.source.isNotBlank() else row.translation.isNotBlank() }
+        rows.filter { row ->
+            when (row.speaker) {
+                side -> row.source.isNotBlank()
+                "unknown" -> {
+                    val sideTranslation = if (side == "A") row.translationA else row.translationB
+                    sideTranslation.isNotBlank() || row.source.isNotBlank()
+                }
+                else -> row.translation.isNotBlank()
+            }
+        }
     }
     Column(
         modifier
@@ -372,23 +384,23 @@ private fun DialoguePanel(
                 items(visible, key = { it.key }) { row ->
                     val unknown = row.speaker == "unknown"
                     val isOwnOriginal = row.speaker == side
-                    val isLivePartner = !unknown && !isOwnOriginal && !row.translationDone
+                    val partnerText: String
+                    val partnerDone: Boolean
+                    if (unknown) {
+                        val sideTranslation = if (side == "A") row.translationA else row.translationB
+                        val sideDone = if (side == "A") row.translationADone else row.translationBDone
+                        partnerText = sideTranslation.ifBlank { row.source }
+                        partnerDone = sideDone || !active
+                    } else {
+                        partnerText = row.translation
+                        partnerDone = row.translationDone
+                    }
+                    val isLivePartner = !isOwnOriginal && !partnerDone
                     Column(
                         Modifier.fillMaxWidth().then(if (inspect) Modifier else Modifier.animateItem()),
                         horizontalAlignment = if (isOwnOriginal) Alignment.End else Alignment.Start,
                     ) {
                         when {
-                            unknown -> {
-                                Surface(
-                                    color = colors.tertiaryContainer.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(Design.radiusButton),
-                                ) {
-                                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(stringResource(R.string.dialogue_unknown), style = Design.caption, color = colors.tertiary)
-                                        Text(row.source, style = Design.source, color = colors.onSurface)
-                                    }
-                                }
-                            }
                             isOwnOriginal -> {
                                 Surface(
                                     color = ownBubbleColor,
@@ -415,7 +427,7 @@ private fun DialoguePanel(
                                             Text(stringResource(R.string.dialogue_translating_partner), style = Design.caption, color = colors.primary)
                                         }
                                         Text(
-                                            row.translation,
+                                            partnerText,
                                             style = Design.translation,
                                             color = colors.onSurface.copy(alpha = Design.draftOpacity),
                                         )
@@ -424,7 +436,7 @@ private fun DialoguePanel(
                             }
                             else -> {
                                 Text(
-                                    row.translation,
+                                    partnerText,
                                     style = Design.translation,
                                     color = colors.onSurface,
                                     modifier = Modifier.padding(vertical = 2.dp),

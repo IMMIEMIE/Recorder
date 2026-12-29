@@ -7,7 +7,7 @@ import kotlin.math.abs
 internal class DialogueTranscript(
     private val languageA: String,
     private val languageB: String,
-    private val identify: (String, String, String, (String?) -> Unit) -> Unit,
+    private val identify: (String, String, String, (Map<String, Double>) -> Unit) -> Unit,
     private val now: () -> Long,
     private val changed: () -> Unit,
 ) {
@@ -15,7 +15,7 @@ internal class DialogueTranscript(
         val sides = arrayOfNulls<SubtitleRow>(2)
         var display: SubtitleRow? = null
     }
-    private data class Detection(var ready: Boolean = false, var language: String? = null)
+    private data class Detection(var ready: Boolean = false, var hypotheses: Map<String, Double> = emptyMap())
     private val detections = HashMap<String, Detection>()
     private val byId = arrayOf(HashMap<String, Turn>(), HashMap<String, Turn>())
     private val turns = mutableListOf<Turn>()
@@ -46,7 +46,7 @@ internal class DialogueTranscript(
             detections[row.source] = detection
             identify(row.source, languageA, languageB) { result ->
                 if (!closed && !detection.ready) {
-                    detection.language = result
+                    detection.hypotheses = DialogueTurns.normalizeHypotheses(result)
                     detection.ready = true
                     turns.filter { t -> t.sides.any { it?.source == row.source } }.forEach { it.display = null }
                     changed()
@@ -62,49 +62,73 @@ internal class DialogueTranscript(
         }
     }
 
-    private fun language(row: SubtitleRow?): String? {
+    private fun laneInput(row: SubtitleRow?): DialogueTurns.LaneInput? {
         if (row == null) return null
         val detection = detections[row.source]
-        return if (detection?.ready == true) detection.language
-        else DialogueTurns.scriptLanguage(row.source, languageA, languageB)
+        val hypotheses = if (detection?.ready == true) detection.hypotheses else emptyMap()
+        return DialogueTurns.LaneInput(
+            source = row.source,
+            sourceDone = row.sourceDone,
+            translation = row.translation,
+            translationDone = row.translationDone,
+            hypotheses = hypotheses,
+        )
     }
 
-    private fun resolvedSpeaker(turn: Turn): String? =
-        DialogueTurns.speaker(language(turn.sides[0]), language(turn.sides[1]), languageA, languageB)
-
-    /** Null defers routing; false discards a self-translation/ambiguous utterance permanently. */
+    /** Null defers routing; false discards a self-translation/ambiguous/third-language utterance permanently. */
     fun shouldPlay(lane: Int, key: String, otherHealthy: Boolean): Boolean? {
         val turn = byId[lane][key] ?: return null
         val row = turn.sides[lane] ?: return null
         if (otherHealthy && turn.sides[1 - lane]?.source.isNullOrBlank()) return null
         if (!row.sourceDone || detections[row.source]?.ready != true) return null
         if (turn.sides.filterNotNull().any { it.source.isNotBlank() && (!it.sourceDone || detections[it.source]?.ready != true) }) return null
-        return when (resolvedSpeaker(turn)) { "A" -> lane == 1; "B" -> lane == 0; else -> false }
+        val lane0 = laneInput(turn.sides[0])
+        val lane1 = laneInput(turn.sides[1])
+        val decision = DialogueTurns.resolveTurn(lane0, lane1, languageA, languageB)
+        return when (decision.speaker) {
+            "A" -> lane == 1
+            "B" -> lane == 0
+            else -> if (!closed && otherHealthy && DialogueTurns.needsTranslationTieBreaker(lane0, lane1, languageA, languageB)) {
+                null
+            } else {
+                false
+            }
+        }
     }
 
     fun rows(): List<SubtitleRow> = turns.map { turn -> turn.display ?: display(turn).also { turn.display = it } }
 
     private fun display(turn: Turn): SubtitleRow {
-        val speaker = resolvedSpeaker(turn)
-        val ownIndex = if (speaker == "B") 1 else 0
-        val own = turn.sides[ownIndex]?.takeIf { it.source.isNotBlank() } ?: turn.sides[1 - ownIndex]
-        val target = if (speaker == null) null else turn.sides[1 - ownIndex]
+        val resolved = DialogueTurns.resolveTurnFields(
+            lane0 = laneInput(turn.sides[0]),
+            lane1 = laneInput(turn.sides[1]),
+            languageA = languageA,
+            languageB = languageB,
+        )
         return SubtitleRow(
-            turn.key, own?.source.orEmpty(), own?.sourceDone == true, target?.translation.orEmpty(),
-            target?.translationDone == true, speaker = speaker ?: "unknown",
-            sourceLanguage = when (speaker) { "A" -> languageA; "B" -> languageB; else -> language(own) },
-            targetLanguage = when (speaker) { "A" -> languageB; "B" -> languageA; else -> null },
+            key = turn.key,
+            source = resolved.source,
+            sourceDone = resolved.sourceDone,
+            translation = resolved.translation,
+            translationDone = resolved.translationDone,
+            targetLanguage = resolved.targetLanguage,
+            sourceLanguage = resolved.sourceLanguage,
+            speaker = resolved.speaker,
             audioStartMs = turn.at,
+            translationA = resolved.translationA,
+            translationADone = resolved.translationADone,
+            translationB = resolved.translationB,
+            translationBDone = resolved.translationBDone,
         )
     }
 
-    /** The network can finish before a slow device classifier. Settle based on script on teardown. */
+    /** The network can finish before a slow device classifier. Settle based on upgraded script/tie-breaker rules on teardown. */
     fun settle() {
         closed = true
         turns.forEach { it.display = null }
-        detections.forEach { (text, value) ->
+        detections.values.forEach { value ->
             if (!value.ready) {
-                value.language = DialogueTurns.scriptLanguage(text, languageA, languageB)
+                value.hypotheses = emptyMap()
                 value.ready = true
             }
         }

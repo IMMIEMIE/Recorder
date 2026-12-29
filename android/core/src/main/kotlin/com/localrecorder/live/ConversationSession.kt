@@ -4,7 +4,7 @@ package com.localrecorder.live
  * methods and language callbacks run on the session thread. Only capture callbacks run off-thread. */
 class ConversationSession(
     private val platform: SessionPlatform,
-    private val identifyLanguage: (String, String, String, (String?) -> Unit) -> Unit,
+    private val identifyLanguage: (String, String, String, (Map<String, Double>) -> Unit) -> Unit,
     private val shouldGateMicrophone: () -> Boolean = { true },
     private val onChange: (SessionSnapshot) -> Unit,
 ) {
@@ -176,6 +176,16 @@ class ConversationSession(
         startGroup(null)
     }
 
+    private fun laneConfig(mode: Mode, base: LiveTranslateConfig, index: Int): LiveTranslateConfig {
+        val directed = if (mode.dialogue) {
+            if (index == 0) base.directed(from = mode.b, to = mode.a)
+            else base.directed(from = mode.a, to = mode.b)
+        } else {
+            base.copy(language = mode.target)
+        }
+        return directed.copy(audioOutput = directed.audioOutput && !mute)
+    }
+
     private fun startGroup(marker: SubtitleRow?, changedLanguages: Set<String> = emptySet()) {
         val old = current
         val next = Group(requested, ++groupId, marker, changedLanguages)
@@ -188,12 +198,17 @@ class ConversationSession(
                 speaker.stop()
                 old.lanes.forEach { it.session.stopPlayback() }
             }
-            val targets = if (requested.dialogue) listOf(requested.a, requested.b) else listOf(requested.target)
-            for ((index, language) in targets.withIndex()) {
+            val laneCount = if (requested.dialogue) 2 else 1
+            for (index in 0 until laneCount) {
                 val lane = Lane(next, index)
                 next.lanes += lane
-                lane.session.start(config.copy(language = language, audioOutput = config.audioOutput && !mute), credential,
-                    reconnect, plannedHandoff = old != null, recoverInitial = requested.dialogue)
+                lane.session.start(
+                    laneConfig(requested, config, index),
+                    credential,
+                    reconnect,
+                    plannedHandoff = old != null,
+                    recoverInitial = requested.dialogue,
+                )
             }
             capturingGroup = next
             publishSinks()
@@ -239,7 +254,9 @@ class ConversationSession(
         speaker.setVolume(configuration.volume)
         val active = current ?: return
         if (stopping) return
-        active.lanes.forEach { lane -> lane.session.setPreferences(configuration.copy(audioOutput = configuration.audioOutput && !mute), autoReconnect) }
+        active.lanes.forEach { lane ->
+            lane.session.setPreferences(laneConfig(active.mode, configuration, lane.index), autoReconnect)
+        }
     }
 
     fun switchProfile(next: LiveTranslateConfig, credential: String): Boolean {

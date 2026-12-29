@@ -123,7 +123,7 @@ class SessionController(private val context: Context) : SessionPlatform {
                 val result = try {
                     dialogueLanguage(context, text, a, b)
                 } catch (_: RuntimeException) {
-                    DialogueTurns.scriptLanguage(text, a, b)
+                    emptyMap<String, Double>()
                 }
                 main.post { done(result) }
             }
