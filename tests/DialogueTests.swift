@@ -13,6 +13,7 @@ private func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
         testScriptProfilesAndNonLatinSlice()
         testSharedMatrix14Cases()
         testStreamingAndCompletion()
+        testThirdLanguageAndThresholdBoundaries()
         testRealNLLanguageRecognizerEndToEnd()
         print("dialogue alignment, routing (14-case matrix), #86 dual-sided display & anti-crosstalk, real NLLanguageRecognizer and paced handoff passed")
     }
@@ -301,6 +302,28 @@ private func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
             expect(!DialogueTurns.shouldPlayAudio(for: tHola), "#14c never plays audio")
             expect(!DialogueTurns.shouldPlayAudio(for: tHello, lane: 0, allHealthySourcesDone: false), "anti-crosstalk requires allHealthySourcesDone")
         }
+    }
+
+    static func testThirdLanguageAndThresholdBoundaries() {
+        func check(_ pair: (String, String), _ source: String, _ distribution: [String: Double],
+                   _ a: String, _ b: String, _ speaker: String, _ language: String?) {
+            let left = DialogueUtterance(startMs: 0, source: source, translation: a, sourceLanguage: nil, hypotheses: distribution)
+            let right = DialogueUtterance(startMs: 10, source: source, translation: b, sourceLanguage: nil, hypotheses: distribution)
+            let turn = DialogueTurns.align([left], [right], languageA: pair.0, languageB: pair.1)[0]
+            expect(turn.speaker == speaker && turn.sourceLanguage == language, "boundary decision for \(source)")
+            expect(turn.translationA == a && turn.translationB == b, "keep both translations for \(source)")
+            expect(DialogueTurns.playbackLane(for: turn) == (speaker == "A" ? 1 : nil), "audio routing for \(source)")
+        }
+        check(("zh", "en"), "Hola", ["es": 0.45, "en": 0.10], "你好", "", "unknown", nil)
+        check(("zh", "en"), "Hola", ["es": 0.45, "en": 0.10], "你好", "Hola", "unknown", nil)
+        check(("zh", "ja"), "Hello", [:], "", "こんにちは", "unknown", nil)
+        check(("ja", "en"), "今天天气很好", ["zh": 0.99], "今日はいい天気です", "", "unknown", "zh")
+        check(("zh", "en"), "東京", ["ja": 0.99], "东京", "Tokyo", "unknown", "ja")
+        check(("en", "fr"), "C++", [:], "C", "langage", "unknown", nil)
+        check(("zh", "ja"), "开会", ["zh": 0.42, "ja": 0.34], "", "", "A", "zh")
+        check(("zh", "ja"), "开会", ["zh": Double(Float(0.42)), "ja": Double(Float(0.34))], "", "", "A", "zh")
+        check(("en", "zh"), "Hello world.", ["zh": 0.308], "", "", "A", "en")
+        check(("en", "zh"), "Hello world.", ["fr": 0.308], "", "", "unknown", nil)
     }
 
     static func testStreamingAndCompletion() {

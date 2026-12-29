@@ -1739,6 +1739,12 @@ extension AppModel {
     /// Called when a recording ends (and on shutdown): closes its segment, finalizes recorded audio, and writes immediately.
     /// A session whose recordings produced neither text nor valid audio is dropped instead of being kept empty.
     func endSessionSegment(synchronousMerge: Bool = false) {
+        // Shutdown can also run while merely browsing. Never discard a pre-existing session
+        // just because its only recording is awaiting recovery or metadata publication.
+        guard openSegment != nil else {
+            saveActiveSession()
+            return
+        }
         audioLock.lock()
         let recorder = sessionAudioRecorder
         sessionAudioRecorder = nil
@@ -1851,6 +1857,7 @@ extension AppModel {
             }
         }) { [weak self] report in
             guard let self else { return }
+            self.recoverableSessionIDs.formUnion(report.awaitingRecovery)
             self.recoveringAudio = false
             if report.changed {
                 self.refreshSessions()
@@ -1892,12 +1899,14 @@ extension AppModel {
     }
 
     func sessionAudioURLs(for file: SessionFile) -> [URL] {
-        file.segments.compactMap { seg -> URL? in
+        let recorded = file.segments.filter(\.hasAudio)
+        let urls = recorded.compactMap { seg -> URL? in
             guard seg.hasAudio, let rel = seg.audioFile,
                   let url = sessionLibrary.resolveAudioURL(for: file.id, relativePath: rel),
                   FileManager.default.fileExists(atPath: url.path) else { return nil }
             return url
         }
+        return urls.count == recorded.count ? urls : []
     }
 
     func sessionHasAudio(_ id: String?) -> Bool {

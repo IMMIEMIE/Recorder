@@ -1,6 +1,9 @@
 import Foundation
 import NaturalLanguage
 
+// Allow for Float classifier scores promoted to Double on Android.
+private let scoreEpsilon = 1e-7
+
 /// Text from one lane, with its onset on the common capture clock.
 /// The original batch API supplies finalized text unless marked otherwise.
 struct DialogueUtterance {
@@ -77,14 +80,14 @@ struct ScriptProfile: Equatable {
         guard han > 0 && kana == 0 && hangul == 0 && cyrillic == 0 && other == 0 else { return false }
         if latinWords == 0 { return true }
         let ratio = Double(han) / Double(han + latinWords)
-        return (han >= 2 && ratio >= 0.55) || (han >= 3 && ratio >= 0.50)
+        return (han >= 2 && ratio + 1e-9 >= 0.55) || (han >= 3 && ratio + 1e-9 >= 0.50)
     }
 
     var isLatinMatrix: Bool {
         guard latin > 0 && cyrillic == 0 && other == 0 else { return false }
         let cjk = han + kana + hangul
         if cjk == 0 { return true }
-        return latinWords >= 3 && Double(latinWords) / Double(latinWords + cjk) >= 0.60
+        return latinWords >= 3 && Double(latinWords) / Double(latinWords + cjk) + 1e-9 >= 0.60
     }
 
     func merged(with other: ScriptProfile) -> ScriptProfile {
@@ -249,7 +252,7 @@ enum DialogueTurns {
         if (profile.isHanMatrix || profile.isKanaMatrix || profile.isHangulMatrix) && profile.latinWords > 0 {
             let slice = nonLatinSlice(source)
             let sliceDist = rawLanguageHypotheses(slice)
-            if let best = sliceDist.values.max(), best >= 0.60 {
+            if let best = sliceDist.values.max(), best + scoreEpsilon >= 0.60 {
                 return sliceDist
             }
         }
@@ -258,7 +261,7 @@ enum DialogueTurns {
 
     static func detectLanguage(_ source: String) -> String? {
         let dist = detectLanguageHypotheses(source)
-        guard let best = bestEntry(in: dist), best.value >= 0.60 else { return nil }
+        guard let best = bestEntry(in: dist), best.value + scoreEpsilon >= 0.60 else { return nil }
         return best.key
     }
 
@@ -469,15 +472,19 @@ enum DialogueTurns {
         if !dist0.isEmpty && !dist1.isEmpty,
            let top0 = bestEntry(in: dist0),
            let top1 = bestEntry(in: dist1),
-           top0.value >= 0.70, top1.value >= 0.70,
+           top0.value + scoreEpsilon >= 0.70, top1.value + scoreEpsilon >= 0.70,
            ((top0.key == languageA && top1.key == languageB) || (top0.key == languageB && top1.key == languageA)) {
             return ("unknown", nil)
         }
 
         // D1: Confident third-party language protection (hand off to #86 dual-sided display).
-        if let otherLang = topOtherLang, !pairExclusiveMatrix,
-           ((topOtherScore >= 0.75 && pairSum < 0.25)
-            || (topOtherScore >= 0.60 && pairSum < 0.15 && scriptVote == nil)) {
+        // Pure Han is shared by Chinese and Japanese, so a confident out-of-pair
+        // classification of one cannot be assigned to the other solely by script.
+        let otherHan = combinedProfile.isHanMatrix && combinedProfile.latinWords == 0
+            && (topOtherLang == "zh" || topOtherLang == "ja")
+        if let otherLang = topOtherLang, !pairExclusiveMatrix || otherHan,
+           ((topOtherScore + scoreEpsilon >= 0.75 && pairSum + scoreEpsilon < 0.25)
+            || (topOtherScore + scoreEpsilon >= 0.60 && pairSum + scoreEpsilon < 0.15 && scriptVote == nil)) {
             return ("unknown", otherLang)
         }
 
@@ -487,29 +494,33 @@ enum DialogueTurns {
         }
 
         // D2b: Strong single-language confidence winner.
-        if scoreA >= 0.60 && scoreA - scoreB >= 0.15 && scoreA >= topOtherScore {
+        if scoreA + scoreEpsilon >= 0.60 && scoreA - scoreB + scoreEpsilon >= 0.15 && scoreA + scoreEpsilon >= topOtherScore {
             return ("A", languageA)
         }
-        if scoreB >= 0.60 && scoreB - scoreA >= 0.15 && scoreB >= topOtherScore {
+        if scoreB + scoreEpsilon >= 0.60 && scoreB - scoreA + scoreEpsilon >= 0.15 && scoreB + scoreEpsilon >= topOtherScore {
             return ("B", languageB)
         }
 
         // D3a: Relative advantage within the active pair & cross-script interference resistance.
-        if topOtherScore < 0.75 {
+        if topOtherScore + scoreEpsilon < 0.75 {
             let (hiCode, hiScore, loScore) = scoreA >= scoreB
                 ? (languageA, scoreA, scoreB)
                 : (languageB, scoreB, scoreA)
-            if hiScore >= 0.40 && hiScore - loScore >= 0.20 && hiScore >= loScore * 2.0 && hiScore >= topOtherScore {
+            if hiScore + scoreEpsilon >= 0.40
+                && hiScore - loScore + scoreEpsilon >= 0.20
+                && hiScore + scoreEpsilon >= loScore * 2.0 && hiScore + scoreEpsilon >= topOtherScore {
                 return (speakerFor(hiCode), hiCode)
             }
-            if pairExclusiveMatrix && hiScore >= 0.20 && hiScore - loScore >= 0.15 && hiScore >= loScore * 2.0 {
+            if pairExclusiveMatrix && hiScore + scoreEpsilon >= 0.20
+                && hiScore - loScore + scoreEpsilon >= 0.15
+                && hiScore + scoreEpsilon >= loScore * 2.0 {
                 return (speakerFor(hiCode), hiCode)
             }
-            if pairSum >= 0.65 {
+            if pairSum + scoreEpsilon >= 0.65 {
                 if let sv = scriptVote {
                     return (speakerFor(sv), sv)
                 }
-                if hiScore - loScore >= 0.08 {
+                if hiScore - loScore + scoreEpsilon >= 0.08 {
                     return (speakerFor(hiCode), hiCode)
                 }
             }
@@ -524,16 +535,20 @@ enum DialogueTurns {
                 .compactMap { $0 }
                 .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
             let scalarCount = primarySource.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count
-            if scalarCount <= 24 && (topLang == sv || (fusedDist[sv] ?? 0.0) >= topOtherScore) {
+            if scalarCount <= 24 && (topLang == sv || (fusedDist[sv] ?? 0.0) + scoreEpsilon >= topOtherScore) {
                 return (speakerFor(sv), sv)
             }
         }
 
         // D4: Translation divergence tie-breaker (T1 / T2).
-        if (topOtherScore < 0.60 || pairExclusiveMatrix),
+        // Translation differences can only resolve ties within the pair. An unrelated
+        // script or a stronger third-language candidate must leave both lanes silent.
+        let pairScript = pairExclusiveMatrix || (combinedProfile.isLatinMatrix
+            && (latinLanguages.contains(languageA) || latinLanguages.contains(languageB)))
+        if pairScript, topOtherScore <= max(scoreA, scoreB) + scoreEpsilon,
+           (topOtherScore + scoreEpsilon < 0.60 || pairExclusiveMatrix),
            let lane0 = fromA, let lane1 = fromB,
-           lane0.sourceDone, lane1.sourceDone, lane0.translationDone, lane1.translationDone,
-           ((profile0?.totalLetters ?? 0) > 0 || (profile1?.totalLetters ?? 0) > 0) {
+           lane0.sourceDone, lane1.sourceDone, lane0.translationDone, lane1.translationDone {
             if let decided = resolveByTranslationDivergence(
                 lane0: lane0,
                 lane1: lane1,
@@ -547,7 +562,7 @@ enum DialogueTurns {
         }
 
         // D5: Safe fallback.
-        return ("unknown", topOtherScore >= 0.60 ? topOtherLang : nil)
+        return ("unknown", topOtherScore + scoreEpsilon >= 0.60 ? topOtherLang : nil)
     }
 
     private static func resolveByTranslationDivergence(
@@ -589,13 +604,13 @@ enum DialogueTurns {
 
         // T1: Single-sided empty translation (e.g. Gemini echoTargetLanguage: false).
         if trans0Norm.isEmpty && !trans1Norm.isEmpty {
-            if lane1Translated && scoreB < 0.60 {
+            if lane1Translated && scoreB + scoreEpsilon < 0.60 {
                 return ("A", languageA)
             }
             return nil
         }
         if trans1Norm.isEmpty && !trans0Norm.isEmpty {
-            if lane0Translated && scoreA < 0.60 {
+            if lane0Translated && scoreA + scoreEpsilon < 0.60 {
                 return ("B", languageB)
             }
             return nil
@@ -603,10 +618,10 @@ enum DialogueTurns {
 
         // T2: Source-side echo vs target-side rewrite.
         if !trans0Norm.isEmpty && !trans1Norm.isEmpty {
-            if lane0Echo && lane1Translated && !lane1Echo && scoreB < 0.60 {
+            if lane0Echo && lane1Translated && !lane1Echo && scoreB + scoreEpsilon < 0.60 {
                 return ("A", languageA)
             }
-            if lane1Echo && lane0Translated && !lane0Echo && scoreA < 0.60 {
+            if lane1Echo && lane0Translated && !lane0Echo && scoreA + scoreEpsilon < 0.60 {
                 return ("B", languageB)
             }
         }

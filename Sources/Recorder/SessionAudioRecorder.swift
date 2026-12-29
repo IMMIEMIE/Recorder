@@ -305,6 +305,7 @@ final class SessionAudioRecorder {
 /// into valid `.m4a` segments, patch or synthesize their `SessionFile`, and remove orphan directories / `.tmp` files.
 enum SessionAudioRecovery {
     struct Report: Equatable {
+        var awaitingRecovery = Set<String>()
         var recoveredSegments = 0
         var createdSessions = 0
         var cleanedOrphans = 0
@@ -398,6 +399,7 @@ enum SessionAudioRecovery {
             } catch {
                 // A full disk or temporary export failure must not discard recoverable input.
                 pendingRetry = true
+                report.awaitingRecovery.insert(sessionID)
             }
         }
 
@@ -458,6 +460,8 @@ enum SessionAudioRecovery {
         if (try? store.save(session)) != nil {
             report.recoveredSegments += recovered
             if existing == nil { report.createdSessions += 1 }
+        } else {
+            report.awaitingRecovery.insert(sessionID)
         }
     }
 

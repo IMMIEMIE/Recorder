@@ -130,12 +130,9 @@ struct SonioxTokenReducer {
         return updates
     }
 
-    /// The stream finished (or the socket closed after `finish`): whatever is open becomes final.
+    /// Only is_final tokens belong in history. A disconnect never confirms the preview suffix.
     mutating func finishAll() -> [LiveTranslationUpdate] {
-        current.source += pendingSource
-        current.translation += pendingTranslation
-        pendingSource = ""; pendingTranslation = ""
-        if current.startMS == nil { current.startMS = pendingStartMS }
+        pendingSource = ""; pendingTranslation = ""; pendingStartMS = nil
         return closeCurrent().map { [$0] } ?? []
     }
 
