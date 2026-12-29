@@ -14,7 +14,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/clang-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
-swift build --build-system native -c release --disable-sandbox --product RecorderVerify
+./scripts/build_swift_product.sh RecorderVerify
 bin="$(swift build --build-system native -c release --show-bin-path)/RecorderVerify"
 metallib=$(scripts/build_metallib.sh)
 

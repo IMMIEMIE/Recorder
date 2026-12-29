@@ -1,6 +1,6 @@
 #!/bin/bash
-# Session file v1, store and export (docs/SESSIONS.md) against tests/fixtures/session_export/ and the
-# reference exporter scripts/make_session_export_fixtures.py. No models, no network.
+# Session file v1, store, export (docs/SESSIONS.md), raw audio recording/recovery/merge/timeline tests.
+# No models, no network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build/feature-tests
@@ -27,6 +27,8 @@ for t in texts + ["a/b\\c:d*e?f\"g<h>i|j\x01k\x7f", "x" * 70, " " + "长" * 49 +
 print(json.dumps(cases, ensure_ascii=False))
 PY
 swiftc -parse-as-library -module-cache-path "$PWD/.build/module-cache" \
-  Sources/Recorder/SessionStore.swift Sources/Recorder/SessionExport.swift tests/SessionTests.swift \
+  Sources/Recorder/SessionStore.swift Sources/Recorder/SessionExport.swift \
+  Sources/Recorder/SessionAudioMerger.swift Sources/Recorder/SessionAudioRecorder.swift \
+  Sources/Recorder/SessionAudioPlayer.swift tests/SessionTests.swift \
   -o .build/feature-tests/session-tests
 RECORDER_SESSION_CASES=.build/feature-tests/session-cases.json .build/feature-tests/session-tests

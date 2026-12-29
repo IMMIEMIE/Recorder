@@ -15,7 +15,7 @@ fi
 # Native SwiftPM preserves the .build/<configuration> layout used by packaging
 # and tests. Use the selected toolchain consistently (this Mac's CLT SDK lacks
 # the SwiftUI macro plugin required by macOS 27; full Xcode supplies it).
-swift build --build-system native -c release --disable-sandbox --product Recorder
+./scripts/build_swift_product.sh Recorder
 metallib=$(scripts/build_metallib.sh)
 app="$PWD/dist/声笺.app"
 # Start from an empty bundle, including any previously verified Hy helper.
@@ -45,7 +45,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSScreenCaptureUsageDescription</key><string>声笺仅在你选择系统声音并开始转写时采集系统音频，不保存屏幕画面。</string>
-<key>NSMicrophoneUsageDescription</key><string>声笺仅在你主动开始转写时使用麦克风；本地识别和本地 Hy-SimulMT 不上传音频，选择 API 识别或云端 LiveTranslate 时会发送音频到所选服务。应用不保存录音。</string>
+<key>NSMicrophoneUsageDescription</key><string>声笺仅在你主动开始转写时使用麦克风；本地识别和本地 Hy-SimulMT 不上传音频，选择 API 识别或云端 LiveTranslate 时会发送音频到所选服务。原始录音默认仅保存在本机应用目录，绝不上传，可在设置中随时关闭或清理。</string>
 </dict></plist>
 PLIST
 sed -i '' -e "s/__VERSION__/$version/g" -e "s/__BUILD__/$build_number/g" "$app/Contents/Info.plist"

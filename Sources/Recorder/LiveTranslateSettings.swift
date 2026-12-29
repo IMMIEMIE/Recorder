@@ -98,7 +98,7 @@ struct LiveTranslateSettingsView: View {
                  : "地址、目标语言、音频输出设置和开关会保存到本机。密钥按地址分别保存在本机；切换地址时需配置该地址对应的密钥。修改后点击保存生效。")
                 .font(.caption).foregroundStyle(.secondary)
             if !local {
-                Text("开始转写后，所选音源的音频会发送到该云端服务，可能产生费用；应用不保存录音。测试连接只建立会话，不采集或发送音频。")
+                Text("开始转写后，所选音源的音频会发送到该云端服务，可能产生费用；原始录音默认仅保存在本机，可在「设置 → 会话记录」中关闭或清理。测试连接只建立会话，不采集或发送音频。")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("始终显示原文＋译文字幕，可选播放译音。中文使用服务的 zh 选项，不进行简繁转换。")
                     .font(.caption).foregroundStyle(.secondary)
