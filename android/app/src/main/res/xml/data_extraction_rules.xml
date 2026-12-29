@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Settings, saved sessions (finalized transcripts, filesDir/sessions) and the error log (filesDir/logs) never leave the device. -->
+<!-- Settings, saved sessions (finalized transcripts and raw audio under filesDir/sessions) and the error log (filesDir/logs) never leave the device. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="." />

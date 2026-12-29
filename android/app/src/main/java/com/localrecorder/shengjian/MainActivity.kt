@@ -75,6 +75,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localrecorder.live.AudioSourceMode
 import com.localrecorder.live.SessionState
@@ -137,8 +138,16 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         val controller = (application as ShengjianApp).controller
         controller.setAppForeground(false)
+        controller.pauseAudioPlayback()
         // In the background the process may be killed at any time: write finalized rows now.
         controller.flush()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            (application as ShengjianApp).controller.releaseAudioPlayback()
+        }
+        super.onDestroy()
     }
 
     fun keepScreenOn(on: Boolean) {
@@ -236,6 +245,47 @@ private fun MainScreen(controller: SessionController, ui: UiState, onSettings: (
     }
     val saveTxt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.TXT.mimeType), onDocument)
     val saveMarkdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.MARKDOWN.mimeType), onDocument)
+    var pendingAudioExport by remember { mutableStateOf<SessionRecord?>(null) }
+    val saveAudio = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(SessionRecord.AUDIO_MIME_MP4)) { uri ->
+        val record = pendingAudioExport
+        pendingAudioExport = null
+        if (uri != null && record != null) {
+            controller.exportAudioToUri(record, uri) { ok ->
+                Toast.makeText(context, if (ok) R.string.saved else R.string.audio_export_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val zone = remember { ZoneId.systemDefault() }
+    fun launchSaveAudio(record: SessionRecord) {
+        pendingAudioExport = record
+        try {
+            saveAudio.launch(SessionExport.audioFileName(record, zone))
+        } catch (_: Exception) {
+            pendingAudioExport = null
+            Toast.makeText(context, R.string.no_file_picker, Toast.LENGTH_LONG).show()
+        }
+    }
+    fun launchShareAudio(record: SessionRecord) {
+        controller.prepareAudioShare(record) { shareFile ->
+            if (shareFile == null) {
+                Toast.makeText(context, R.string.audio_export_failed, Toast.LENGTH_SHORT).show()
+            } else {
+                try {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", shareFile)
+                    val send = Intent(Intent.ACTION_SEND)
+                        .setType(SessionRecord.AUDIO_MIME_MP4)
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .putExtra(Intent.EXTRA_SUBJECT, shareFile.nameWithoutExtension)
+                        .putExtra(Intent.EXTRA_TITLE, shareFile.name)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    send.clipData = ClipData.newRawUri(shareFile.name, uri)
+                    context.startActivity(Intent.createChooser(send, context.getString(R.string.share_audio_file)))
+                } catch (_: Exception) {
+                    Toast.makeText(context, R.string.audio_export_failed, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     val menu = SessionMenu(
         rename = { id, title -> action = SessionAction.Rename(id, title) },
@@ -263,7 +313,12 @@ private fun MainScreen(controller: SessionController, ui: UiState, onSettings: (
                 SessionList(ui, menu, onSettings, onSelect = controller::select)
             }
             VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Box(Modifier.weight(1f)) { TranscriptScreen(controller, ui, menu, onSettings, onOpenList = null) }
+            Box(Modifier.weight(1f)) {
+                TranscriptScreen(
+                    controller, ui, menu, onSettings, onOpenList = null,
+                    onSaveAudio = ::launchSaveAudio, onShareAudio = ::launchShareAudio,
+                )
+            }
         }
     } else {
         val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -284,7 +339,10 @@ private fun MainScreen(controller: SessionController, ui: UiState, onSettings: (
                 }
             },
         ) {
-            TranscriptScreen(controller, ui, menu, onSettings, onOpenList = { scope.launch { drawer.open() } })
+            TranscriptScreen(
+                controller, ui, menu, onSettings, onOpenList = { scope.launch { drawer.open() } },
+                onSaveAudio = ::launchSaveAudio, onShareAudio = ::launchShareAudio,
+            )
         }
     }
 
@@ -304,7 +362,9 @@ private fun MainScreen(controller: SessionController, ui: UiState, onSettings: (
             action = null
         }
         is SessionAction.Export -> ExportDialog(
-            current.record,
+            record = current.record,
+            hasAudio = controller.hasExportableAudio(current.record),
+            exportingAudio = ui.exportingAudio,
             onDismiss = { action = null },
             onShare = { name, text ->
                 if (text.length > MAX_SHARE_CHARS) {
@@ -333,6 +393,14 @@ private fun MainScreen(controller: SessionController, ui: UiState, onSettings: (
                 context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.app_name), text))
                 Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
                 action = null
+            },
+            onSaveAudio = {
+                action = null
+                launchSaveAudio(current.record)
+            },
+            onShareAudio = {
+                action = null
+                launchShareAudio(current.record)
             },
         )
     }
@@ -527,7 +595,12 @@ private fun SessionItem(
                     )
                     if (recording) RecordingBadge()
                 }
-                Text(time, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(time, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    if (session.hasAudio && !recording) {
+                        Glyph(R.drawable.ic_graphic_eq, Modifier.size(13.dp), tint = colors.primary)
+                    }
+                }
             }
             Box {
                 Tool(
@@ -585,6 +658,8 @@ private fun TranscriptScreen(
     menu: SessionMenu,
     onSettings: () -> Unit,
     onOpenList: (() -> Unit)?,
+    onSaveAudio: (SessionRecord) -> Unit,
+    onShareAudio: (SessionRecord) -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context.findMainActivity()
@@ -653,6 +728,7 @@ private fun TranscriptScreen(
         selectedId == null -> stringResource(R.string.other_recording)
         ui.viewError.isNotEmpty() -> ui.viewError
         ui.viewed == null -> stringResource(R.string.loading_session)
+        ui.viewed.hasAudio -> stringResource(R.string.audio_only_session_hint)
         else -> stringResource(R.string.empty_session)
     }
 
@@ -672,7 +748,7 @@ private fun TranscriptScreen(
             controller.dismissMessages()
         }
     }
-    val startEnabled = session.state != SessionState.FINISHING && (active || selectedId == null || ui.viewed != null)
+    val startEnabled = session.state != SessionState.FINISHING && !ui.finalizingAudio && (active || selectedId == null || ui.viewed != null)
     val toggleRecording = { if (active) controller.stop() else if (!ui.hasKey) onSettings() else requestStart() }
     fun enterDialogue() {
         if (active && !ui.viewingRecording) controller.select(ui.recordingId)
@@ -869,7 +945,19 @@ private fun TranscriptScreen(
                 },
             ) { padding ->
                 Column(Modifier.padding(padding).fillMaxSize()) {
-                    if (!ui.hasKey && !active && rows.isEmpty()) {
+                    val viewedRecord = ui.viewed
+                    if (!ui.viewingRecording && selectedId != null && viewedRecord != null && ui.audioPlayback.hasAudio && ui.audioPlayback.sessionId == viewedRecord.id) {
+                        SessionAudioPlayerBar(
+                            playback = ui.audioPlayback,
+                            exportingAudio = ui.exportingAudio,
+                            onTogglePlay = controller::toggleAudioPlayback,
+                            onSeek = { pos -> controller.seekAudioTo(pos, autoPlay = false) },
+                            onCycleSpeed = controller::cycleAudioSpeed,
+                            onSaveAudio = { onSaveAudio(viewedRecord) },
+                            onShareAudio = { onShareAudio(viewedRecord) },
+                        )
+                    }
+                    if (!ui.hasKey && !active && rows.isEmpty() && viewedRecord?.hasAudio != true) {
                         Column(
                             Modifier
                                 .fillMaxSize()
@@ -898,6 +986,13 @@ private fun TranscriptScreen(
                             }
                         }
                     } else {
+                        fun copyText(text: String) {
+                            if (text.isNotBlank()) {
+                                context.getSystemService(ClipboardManager::class.java)
+                                    ?.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.app_name), text))
+                                Toast.makeText(context, R.string.copy_row_copied, Toast.LENGTH_SHORT).show()
+                            }
+                        }
                         Subtitles(
                             rows = rows,
                             trimmed = ui.viewingRecording && session.trimmed,
@@ -906,13 +1001,12 @@ private fun TranscriptScreen(
                             sessionId = selectedId,
                             stamp = { key -> controller.subtitleStartMs(key)?.let { SessionText.stamp(it, "HH:mm", zone) } },
                             onCopyRow = { row ->
-                                val combined = listOf(row.translation, row.source).filter { it.isNotBlank() }.joinToString("\n")
-                                if (combined.isNotBlank()) {
-                                    context.getSystemService(ClipboardManager::class.java)
-                                        ?.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.app_name), combined))
-                                    Toast.makeText(context, R.string.copy_row_copied, Toast.LENGTH_SHORT).show()
-                                }
+                                copyText(listOf(row.translation, row.source).filter { it.isNotBlank() }.joinToString("\n"))
                             },
+                            audioReady = !ui.viewingRecording && ui.audioPlayback.hasAudio && ui.audioPlayback.sessionId == selectedId,
+                            canSeekRow = { key -> controller.canSeekSubtitleRow(key) },
+                            onSeekRow = { key -> controller.seekAudioToSubtitleRow(key) },
+                            onCopyText = ::copyText,
                         )
                     }
                 }
@@ -939,6 +1033,10 @@ private fun Subtitles(
     sessionId: String?,
     stamp: (String) -> String?,
     onCopyRow: ((SubtitleRow) -> Unit)? = null,
+    audioReady: Boolean = false,
+    canSeekRow: ((String) -> Boolean)? = null,
+    onSeekRow: ((String) -> Unit)? = null,
+    onCopyText: ((String) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     if (rows.isEmpty()) {
@@ -977,10 +1075,14 @@ private fun Subtitles(
                     if (row.marker.isNotEmpty() || row.markerMessage != null) {
                         Marker(context.formatMarker(row))
                     } else {
+                        val seekable = remember(sessionId, row.key, audioReady) { audioReady && canSeekRow?.invoke(row.key) == true }
                         SubtitleText(
                             row = row,
                             stamp = remember(sessionId, row.key) { stamp(row.key) },
                             onCopy = onCopyRow?.let { cb -> ({ cb(row) }) },
+                            onSeek = if (seekable && onSeekRow != null) ({ onSeekRow(row.key) }) else null,
+                            onCopySource = if (onCopyText != null && row.source.isNotBlank()) ({ onCopyText(row.source) }) else null,
+                            onCopyTranslation = if (onCopyText != null && row.translation.isNotBlank()) ({ onCopyText(row.translation) }) else null,
                         )
                     }
                 }
@@ -1088,10 +1190,14 @@ internal fun ConfirmDialog(title: String, text: String, confirm: String, onDismi
 @Composable
 private fun ExportDialog(
     record: SessionRecord,
+    hasAudio: Boolean = false,
+    exportingAudio: Boolean = false,
     onDismiss: () -> Unit,
     onShare: (name: String, text: String) -> Unit,
     onSave: (format: ExportFormat, name: String, text: String) -> Unit,
     onCopy: (text: String) -> Unit,
+    onSaveAudio: (() -> Unit)? = null,
+    onShareAudio: (() -> Unit)? = null,
 ) {
     var format by rememberSaveable { mutableStateOf(ExportFormat.TXT) }
     var content by rememberSaveable { mutableStateOf(ExportContent.BILINGUAL) }
@@ -1110,6 +1216,10 @@ private fun ExportDialog(
             save = { onSave(format, name(), rendered) },
             share = { onShare(name(), rendered) },
             copy = { onCopy(rendered) },
+            hasAudio = hasAudio,
+            exportingAudio = exportingAudio,
+            saveAudio = onSaveAudio,
+            shareAudio = onShareAudio,
         )
     }
 }
@@ -1125,6 +1235,10 @@ internal fun ExportChoices(
     share: () -> Unit,
     copy: () -> Unit,
     preview: String? = null,
+    hasAudio: Boolean = false,
+    exportingAudio: Boolean = false,
+    saveAudio: (() -> Unit)? = null,
+    shareAudio: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(
@@ -1194,6 +1308,36 @@ internal fun ExportChoices(
                     Glyph(R.drawable.ic_content_copy, Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.copy_all_text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (hasAudio && saveAudio != null && shareAudio != null) {
+                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
+                Text(stringResource(R.string.audio_export_section), style = Design.caption, color = colors.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = saveAudio,
+                        enabled = !exportingAudio,
+                        shape = RoundedCornerShape(Design.radiusButton),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Glyph(R.drawable.ic_upload_file, Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            stringResource(if (exportingAudio) R.string.audio_exporting else R.string.save_audio_file),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = shareAudio,
+                        enabled = !exportingAudio,
+                        shape = RoundedCornerShape(Design.radiusButton),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Glyph(R.drawable.ic_share, Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.share_audio_file), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }

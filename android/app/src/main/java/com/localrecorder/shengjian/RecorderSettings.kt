@@ -1,5 +1,6 @@
 package com.localrecorder.shengjian
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -44,6 +45,7 @@ import com.localrecorder.live.LiveServiceProfile
 import com.localrecorder.live.LiveTranslateConfig
 import com.localrecorder.live.PlaybackTiming
 import com.localrecorder.live.SessionState
+import com.localrecorder.sessions.SessionAudioTimeline
 import com.localrecorder.shengjian.ui.theme.Design
 import com.localrecorder.shengjian.ui.theme.LocalStatusColors
 
@@ -56,8 +58,14 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
     var invalid by remember { mutableStateOf(false) }
     var testedDraft by rememberSaveable { mutableStateOf(false) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
+    var confirmClearAudio by rememberSaveable { mutableStateOf(false) }
     var showOverlayDialog by rememberSaveable { mutableStateOf(false) }
     var showErrorLog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        controller.pauseAudioPlayback()
+        controller.refreshAudioStorage()
+    }
 
     fun commitService(explicit: Boolean = false): Boolean {
         val current = controller.ui.value
@@ -156,8 +164,11 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
             enabled = !ui.testing && ui.session.state != SessionState.FINISHING,
             onConfig = { change -> if (commitService()) controller.saveSettings(change(controller.ui.value.config), "", controller.ui.value.options) },
             onOptions = { change -> if (commitService()) controller.saveSettings(controller.ui.value.config, "", change(controller.ui.value.options)) },
-            canClear = ui.sessions.isNotEmpty() && ui.recordingId == null,
+            canClear = ui.sessions.isNotEmpty() && ui.recordingId == null && !ui.finalizingAudio,
             clear = { confirmClear = true },
+            audioStorageBytes = ui.audioStorageBytes,
+            canClearAudio = ui.audioStorageBytes > 0L && ui.recordingId == null && !ui.finalizingAudio,
+            clearAudioOnly = { confirmClearAudio = true },
             recording = recording,
             overlayPermissionGranted = ui.overlayPermissionGranted,
             onToggleFloatingSubtitle = controller::setFloatingSubtitleEnabled,
@@ -205,6 +216,20 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
             stringResource(R.string.delete_all),
             onDismiss = { confirmClear = false },
             onConfirm = { controller.deleteAll(); confirmClear = false },
+        )
+    }
+    if (confirmClearAudio) {
+        ConfirmDialog(
+            stringResource(R.string.clear_audio_only_question),
+            stringResource(R.string.clear_audio_only_detail, SessionAudioTimeline.formatStorageSize(ui.audioStorageBytes)),
+            stringResource(R.string.clear_audio_only_confirm),
+            onDismiss = { confirmClearAudio = false },
+            onConfirm = {
+                confirmClearAudio = false
+                controller.clearAllAudio {
+                    Toast.makeText(context, R.string.clear_audio_only_done, Toast.LENGTH_SHORT).show()
+                }
+            },
         )
     }
     if (showOverlayDialog) {
@@ -406,6 +431,9 @@ internal fun PreferenceGroups(
     interfaceLanguage: InterfaceLanguage = InterfaceLanguage.SYSTEM,
     onSelectInterfaceLanguage: (InterfaceLanguage) -> Unit = {},
     dialogueTargets: (@Composable () -> Unit)? = null,
+    audioStorageBytes: Long = 0L,
+    canClearAudio: Boolean = false,
+    clearAudioOnly: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     var showLanguageSheet by rememberSaveable { mutableStateOf(false) }
@@ -572,6 +600,59 @@ internal fun PreferenceGroups(
             value = options.saveSessions,
             enabled = enabled,
         ) { value -> onOptions { it.copy(saveSessions = value) } }
+
+        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.7f))
+
+        val saveAudioEnabled = enabled && options.saveSessions && !recording
+        SettingSwitch(
+            label = stringResource(R.string.save_audio),
+            subtitle = stringResource(
+                when {
+                    !options.saveSessions -> R.string.save_audio_requires_history
+                    recording -> R.string.save_audio_recording_locked
+                    else -> R.string.save_audio_hint
+                },
+            ),
+            value = options.saveSessions && options.saveAudio,
+            enabled = saveAudioEnabled,
+        ) { value -> onOptions { it.copy(saveAudio = value) } }
+
+        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.7f))
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    stringResource(R.string.audio_storage_usage, SessionAudioTimeline.formatStorageSize(audioStorageBytes)),
+                    style = Design.source,
+                    color = colors.onSurface,
+                )
+                Text(
+                    stringResource(R.string.clear_audio_only_hint),
+                    style = Design.caption,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            OutlinedButton(
+                onClick = clearAudioOnly,
+                enabled = canClearAudio && enabled,
+                shape = RoundedCornerShape(Design.radiusButton),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.heightIn(min = 40.dp),
+            ) {
+                Text(
+                    stringResource(R.string.clear_audio_only),
+                    style = Design.caption.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 
     // Diagnostics: the local error log.

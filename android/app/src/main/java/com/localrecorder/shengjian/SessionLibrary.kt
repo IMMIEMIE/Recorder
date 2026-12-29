@@ -3,6 +3,7 @@ package com.localrecorder.shengjian
 import android.os.Handler
 import com.localrecorder.live.LiveMessage
 import com.localrecorder.live.SubtitleRow
+import com.localrecorder.sessions.SessionAudioRecovery
 import com.localrecorder.sessions.SessionExport
 import com.localrecorder.sessions.SessionRecord
 import com.localrecorder.sessions.SessionStore
@@ -17,7 +18,12 @@ import java.util.concurrent.Executors
  * load queued after a save sees it. Records that may not be written (the "保存会话记录" switch is off)
  * live in [memory] for this run only and take precedence over the file of the same ID.
  */
-class SessionLibrary(directory: File, private val main: Handler, private val onError: (LiveMessage) -> Unit) {
+class SessionLibrary(
+    directory: File,
+    private val main: Handler,
+    private val activeRecordingId: () -> String? = { null },
+    private val onError: (LiveMessage) -> Unit,
+) {
     private val store = SessionStore(directory)
     private val io = Executors.newSingleThreadExecutor { Thread(it, "sessions-io") }
     private val disk = HashMap<String, SessionSummary>()
@@ -31,14 +37,28 @@ class SessionLibrary(directory: File, private val main: Handler, private val onE
     /** Called on the main thread whenever [summaries] may have changed. */
     var onChange: () -> Unit = {}
 
+    /** Called on the main thread whenever total local audio storage bytes are recalculated. */
+    var onAudioStorageChanged: (Long) -> Unit = {}
+
     init {
         io.execute {
+            try {
+                SessionAudioRecovery.recover(
+                    store = store,
+                    activeRecordingId = activeRecordingId(),
+                    zone = ZoneId.systemDefault(),
+                    muxAdtsToM4a = RawAudioMuxer::muxAdtsToM4a,
+                )
+            } catch (_: Exception) {
+            }
             val found = store.list().map { it.summary }
+            val audioBytes = store.totalAudioBytes()
             main.post {
                 // Sessions saved before the list arrived are newer than what was read.
                 if (!clearedEarly) for (summary in found) if (summary.id !in deletedEarly) disk.putIfAbsent(summary.id, summary)
                 deletedEarly.clear()
                 listed = true
+                onAudioStorageChanged(audioBytes)
                 onChange()
             }
         }
@@ -49,6 +69,26 @@ class SessionLibrary(directory: File, private val main: Handler, private val onE
         val merged = HashMap(disk)
         for (record in memory.values) merged[record.id] = record.summary
         return merged.values.sortedWith(compareByDescending<SessionSummary> { it.updatedAtMs }.thenBy { it.id })
+    }
+
+    fun resolveAudioFile(sessionId: String, relativePath: String?): File? =
+        store.resolveAudioFile(sessionId, relativePath)
+
+    fun segmentAudioTargets(sessionId: String, segmentIndex: Int): Triple<File, File, File> =
+        Triple(
+            store.segmentPartFile(sessionId, segmentIndex),
+            store.segmentTempFile(sessionId, segmentIndex),
+            store.segmentAudioFile(sessionId, segmentIndex),
+        )
+
+    fun queryAudioStorageBytes(done: (Long) -> Unit) {
+        io.execute {
+            val bytes = store.totalAudioBytes()
+            main.post {
+                onAudioStorageChanged(bytes)
+                done(bytes)
+            }
+        }
     }
 
     fun save(record: SessionRecord, persist: Boolean) {
@@ -92,7 +132,11 @@ class SessionLibrary(directory: File, private val main: Handler, private val onE
         if (!listed) deletedEarly += id
         memory.remove(id)
         disk.remove(id)
-        io.execute { store.delete(id) }
+        io.execute {
+            store.delete(id)
+            val bytes = store.totalAudioBytes()
+            main.post { onAudioStorageChanged(bytes) }
+        }
         onChange()
     }
 
@@ -100,8 +144,44 @@ class SessionLibrary(directory: File, private val main: Handler, private val onE
         if (!listed) clearedEarly = true
         memory.clear()
         disk.clear()
-        io.execute { store.deleteAll() }
+        io.execute {
+            store.deleteAll()
+            main.post { onAudioStorageChanged(0L) }
+        }
         onChange()
+    }
+
+    /**
+     * Deletes all recorded audio files while preserving text transcripts; empty audio-only sessions
+     * are removed and their IDs delivered to [done] on the main thread.
+     */
+    fun clearAllAudio(zone: ZoneId, done: (removedIds: List<String>, remainingBytes: Long) -> Unit) {
+        io.execute {
+            val removed = store.clearAllAudio(zone)
+            val refreshed = store.list().map { it.summary }
+            val bytes = store.totalAudioBytes()
+            main.post {
+                val removedSet = removed.toHashSet()
+                disk.clear()
+                for (summary in refreshed) disk[summary.id] = summary
+                val memoryRemoved = ArrayList<String>()
+                val iterator = memory.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+                    val stripped = entry.value.copy(segments = entry.value.segments.map { it.withoutAudio() })
+                    if (!stripped.hasContent) {
+                        iterator.remove()
+                        memoryRemoved.add(entry.key)
+                    } else {
+                        entry.setValue(stripped.retitled(zone))
+                    }
+                }
+                val allRemoved = (removedSet + memoryRemoved).toList()
+                onAudioStorageChanged(bytes)
+                onChange()
+                done(allRemoved, bytes)
+            }
+        }
     }
 
     /** Other file work (writing an export) on the same thread. */

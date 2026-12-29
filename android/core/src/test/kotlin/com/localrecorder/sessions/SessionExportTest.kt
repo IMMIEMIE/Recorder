@@ -90,10 +90,36 @@ class SessionExportTest {
         val names = meta.getJSONObject("file_names")
         assertEquals(names.getString("txt"), SessionExport.fileName(session, ExportFormat.TXT, zone))
         assertEquals(names.getString("md"), SessionExport.fileName(session, ExportFormat.MARKDOWN, zone))
+        assertEquals(
+            names.getString("txt").removeSuffix(".txt") + ".m4a",
+            SessionExport.audioFileName(session, zone),
+        )
         val untitled = session.copy(title = "   ")
         assertEquals("声笺 2026-11-23 14-05.txt", SessionExport.fileName(untitled, ExportFormat.TXT, zone))
+        assertEquals("声笺 2026-11-23 14-05.m4a", SessionExport.audioFileName(untitled, zone))
         val long = session.copy(title = "a".repeat(49) + "😀b/c")
         assertEquals("声笺 2026-11-23 14-05 ${"a".repeat(49)}😀.md", SessionExport.fileName(long, ExportFormat.MARKDOWN, zone))
+        assertEquals("声笺 2026-11-23 14-05 ${"a".repeat(49)}😀.m4a", SessionExport.audioFileName(long, zone))
+    }
+
+    @Test
+    fun audioMetadataOnSegmentsDoesNotChangeTextExports() {
+        val withAudio = session.copy(
+            segments = session.segments.mapIndexed { idx, seg ->
+                seg.copy(
+                    audioFile = SessionRecord.segmentAudioRelativePath(session.id, idx),
+                    audioDurationMs = 12_345L + idx * 1_000L,
+                    audioMime = SessionRecord.AUDIO_MIME_MP4,
+                )
+            },
+        )
+        for (content in ExportContent.entries) {
+            for (format in ExportFormat.entries) {
+                val expected = File(fixtures, "expected/${content.key}.${format.extension}").readBytes()
+                val actual = SessionExport.render(withAudio, format, content, zone).toByteArray(Charsets.UTF_8)
+                assertArrayEquals("${content.key}.${format.extension} with audio", expected, actual)
+            }
+        }
     }
 
     @Test
@@ -108,6 +134,15 @@ class SessionExportTest {
             }
             assertEquals(case.getString("expected"), SessionText.defaultTitle(case.getLong("created_at_ms"), rows, zone))
         }
+        val created = 1_795_413_900_000L
+        assertEquals("11-23 14:05 录音会话", SessionText.defaultTitle(created, emptyList(), zone, hasAudio = true))
+        val breakAndBlank = listOf(
+            SessionRow(0, SessionRow.KIND_BREAK, 0),
+            SessionRow(0, SessionRow.KIND_TEXT, 500, "   ", "仅译文"),
+        )
+        assertEquals("11-23 14:05 录音会话", SessionText.defaultTitle(created, breakAndBlank, zone, hasAudio = true))
+        val withText = listOf(SessionRow(0, SessionRow.KIND_TEXT, 500, "会议纪要", "Minutes"))
+        assertEquals("11-23 14:05 会议纪要", SessionText.defaultTitle(created, withText, zone, hasAudio = true))
     }
 
     @Test
