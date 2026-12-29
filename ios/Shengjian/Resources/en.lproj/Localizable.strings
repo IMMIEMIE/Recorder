@@ -153,7 +153,6 @@
 "dialogue_side_by_side" = "Read in the same direction";
 "dialogue_seat" = "Side %1$@ · %2$@ ▾";
 "dialogue_speaker" = "Speaker %1$@";
-"dialogue_unknown" = "Language unidentified";
 "dialogue_waiting" = "Translations into %1$@ appear here.";
 "dialogue_start" = "Start";
 "dialogue_speech_on" = "Turn translated audio on";

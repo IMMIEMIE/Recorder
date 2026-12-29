@@ -153,7 +153,6 @@
 "dialogue_side_by_side" = "Gleiche Richtung";
 "dialogue_seat" = "Seite %1$@ · %2$@ ▾";
 "dialogue_speaker" = "Sprecher %1$@";
-"dialogue_unknown" = "Sprache nicht erkannt";
 "dialogue_waiting" = "Übersetzungen ins %1$@ erscheinen hier.";
 "dialogue_start" = "Start";
 "dialogue_speech_on" = "Audio einschalten";

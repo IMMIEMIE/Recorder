@@ -248,10 +248,9 @@ final class DialogueTurns {
             primaryCommitted = turn.sides[1]?.committed == true
             primaryTargetLanguage = language[1]
         } else {
-            let present = turn.sides.compactMap { $0 }
             primaryTranslation = ""
-            primaryTranslationDone = !present.isEmpty && present.allSatisfy(\.translationDone)
-            primaryCommitted = !present.isEmpty && present.allSatisfy(\.committed)
+            primaryTranslationDone = translationADone && translationBDone
+            primaryCommitted = turn.sides.allSatisfy { $0?.committed == true }
             primaryTargetLanguage = nil
         }
 
@@ -460,10 +459,9 @@ final class DialogueTurns {
             if fusedDist.isEmpty {
                 return Decision(sender: idx, sourceLanguage: vote, awaitingTieBreaker: false)
             }
-            let nonEmptyTexts = [text0, text1].filter { !$0.isEmpty }
-            let isShort = !nonEmptyTexts.isEmpty && nonEmptyTexts.allSatisfy { $0.unicodeScalars.count <= 24 }
+            let isShort = (text0.isEmpty ? text1 : text0).unicodeScalars.count <= 24
             let voteScore = fusedDist[vote] ?? 0.0
-            if isShort && (topLang == vote || (voteScore > 0.0 && voteScore + Self.eps >= topOtherScore)) {
+            if isShort && (topLang == vote || voteScore + Self.eps >= topOtherScore) {
                 return Decision(sender: idx, sourceLanguage: vote, awaitingTieBreaker: false)
             }
         }

@@ -153,7 +153,6 @@
 "dialogue_side_by_side" = "Misma dirección";
 "dialogue_seat" = "Lado %1$@ · %2$@ ▾";
 "dialogue_speaker" = "Hablante %1$@";
-"dialogue_unknown" = "Idioma no identificado";
 "dialogue_waiting" = "Las traducciones al %1$@ aparecerán aquí.";
 "dialogue_start" = "Iniciar";
 "dialogue_speech_on" = "Activar audio traducido";

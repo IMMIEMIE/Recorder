@@ -153,7 +153,6 @@
 "dialogue_side_by_side" = "同向顯示";
 "dialogue_seat" = "%1$@ 方 · %2$@ ▾";
 "dialogue_speaker" = "說話方 %1$@";
-"dialogue_unknown" = "語種未辨識";
 "dialogue_waiting" = "譯為%1$@的內容會顯示於此。";
 "dialogue_start" = "開始";
 "dialogue_speech_on" = "開啟譯音";

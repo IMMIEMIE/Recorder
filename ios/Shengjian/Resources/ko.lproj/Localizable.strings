@@ -153,7 +153,6 @@
 "dialogue_side_by_side" = "같은 방향 보기";
 "dialogue_seat" = "%1$@ 측 · %2$@ ▾";
 "dialogue_speaker" = "화자 %1$@";
-"dialogue_unknown" = "언어 미확인";
 "dialogue_waiting" = "%1$@ 번역 내용이 여기에 표시됩니다.";
 "dialogue_start" = "시작";
 "dialogue_speech_on" = "번역 음성 켜기";

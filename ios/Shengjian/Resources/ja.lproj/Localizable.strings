@@ -153,7 +153,6 @@
 "dialogue_side_by_side" = "同じ向きで表示";
 "dialogue_seat" = "%1$@ 側・%2$@ ▾";
 "dialogue_speaker" = "話者 %1$@";
-"dialogue_unknown" = "言語不明";
 "dialogue_waiting" = "%1$@ への翻訳がここに表示されます。";
 "dialogue_start" = "開始";
 "dialogue_speech_on" = "翻訳音声をオン";

@@ -78,8 +78,8 @@ struct CaptionRow: View {
                         .foregroundStyle(Color.jade)
                         .accessibilityHidden(true)
                 }
-                if let speaker = row.speaker {
-                    Text(speaker == "unknown" ? tr("dialogue_unknown") : tr("dialogue_speaker", speaker))
+                if let speaker = row.speaker, speaker != "unknown" {
+                    Text(tr("dialogue_speaker", speaker))
                 }
                 if draft { Text(tr("transcribing")).foregroundStyle(Color.jade) }
                 if row.incomplete { Image(systemName: "exclamationmark.triangle") }

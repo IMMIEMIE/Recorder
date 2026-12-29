@@ -1,5 +1,5 @@
 "CFBundleDisplayName" = "声笺";
-"NSMicrophoneUsageDescription" = "语音翻译会将声音发送给所选服务。默认仅在本机应用私有目录保存原始音频供回放，不上传也不参与备份，可随时在设置中关闭或清理。手表对话可选择在 iPhone 本地翻译且不保存录音。";
+"NSMicrophoneUsageDescription" = "语音翻译会将声音发送给所选服务。默认仅在本机应用私有目录保存原始音频供回放，不上传也不参与备份，可随时在设置中关闭或清理。手表互联支持在 iPhone 本地翻译，历史仅保留定稿文字。";
 "NSScreenCaptureUsageDescription" = "仅将你授权的系统音频发送到翻译服务，不保存或上传屏幕画面。";
 "NSCameraUsageDescription" = "拍照并在本机识别需要翻译的文字。";
 "NSPhotoLibraryAddUsageDescription" = "将你选择保存的翻译图片添加到相册。";
