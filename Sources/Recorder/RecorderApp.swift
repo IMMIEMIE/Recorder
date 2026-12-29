@@ -181,9 +181,18 @@ struct MainView: View {
                     }.padding(.horizontal, 24).padding(.vertical, 8).background(DesignTokens.recording.opacity(0.06))
                 }
                 Divider().padding(.horizontal, 30)
+                SessionAudioPlayerBar(model: model, player: model.sessionAudioPlayer)
                 TranscriptList(model: model, accent: accent)
                 VStack(spacing: 14) {
                     if model.liveServiceSlow && model.recording { SlowLiveServiceView(model: model) }
+                    if !model.audioNotice.isEmpty {
+                        HStack(alignment: .top) {
+                            Image(systemName: "exclamationmark.triangle")
+                            Text(verbatim: interface.localizeMessage(model.audioNotice)).font(.caption).textSelection(.enabled)
+                            Spacer()
+                            Button { model.audioNotice = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                        }.foregroundStyle(DesignTokens.slow).padding(12).background(DesignTokens.slow.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                    }
                     if !model.error.isEmpty {
                         HStack(alignment: .top) {
                             Image(systemName: "exclamationmark.circle")
@@ -497,7 +506,7 @@ struct SettingsView: View {
                     Text("测试只启动识别任务，不发送音频。转写时全部音频会发送到该服务，按音频时长计费；密钥仅保存在本机。")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
-                Text("使用兼容 OpenAI /audio/transcriptions 的服务。加载后，语音片段会发送到此地址，可能产生费用；密钥仅保存在本机，音频不存盘。")
+                Text("使用兼容 OpenAI /audio/transcriptions 的服务。加载后，语音片段会发送到此地址，可能产生费用；密钥仅保存在本机，原始录音默认仅保存在本机并可在会话记录设置中关闭。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }

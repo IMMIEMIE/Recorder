@@ -394,10 +394,13 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         try check(SessionExport.render(continued, format: .txt, content: .bilingual).contains("【继续录制 "), "export marks the continued recording")
         // Persistence off: nothing new is written, but the session stays listed for this run; deleting still works.
         app.persistSessions = false
+        let recordedBytes = sessionStore.totalAudioBytes()
+        try check(!app.effectiveSaveAudio, "persistence off overrides the raw recording switch")
         try check(defaults.object(forKey: AppModel.persistSessionsKey) as? Bool == false, "switch persisted")
         app.clear(); app.start()
         try await waiter.wait { app.finalText.count == 1 && app.state == "ready" }
         try check(sessionStore.list().map(\.id) == [stored[0].id] && app.sessionSummaries.count == 2, "no writes while persistence is off")
+        try check(sessionStore.totalAudioBytes() == recordedBytes, "persistence off leaves no audio or orphan streams")
         app.renameSession(stored[0].id, to: "  改名  ")
         try check(sessionStore.load(id: stored[0].id)?.title == continued.title && app.sessionSummaries.contains { $0.title == "改名" }, "rename stays in memory")
         app.deleteSession(stored[0].id)
@@ -581,6 +584,7 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         try await runSonioxTests(qwenBase: base, audioURL: audioURL)
         try await runErrorLogTests(qwenBase: base, audioURL: audioURL)
         try runSubtitleLinkageTests()
+        try await runSessionAudioAppModelTests(base: base, audioURL: audioURL)
     }
 
     @MainActor static func runBuiltInServiceMigrationTests() throws {
@@ -2187,6 +2191,126 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         app.openMainWindow()
         try check(reopenCount == 1, "openMainWindow invokes registered scene opener")
         print("PASS: AppModel system audio floating subtitle linkage, continuation guard, main-window reopen and lock reset")
+    }
+
+    @MainActor static func runSessionAudioAppModelTests(base: String, audioURL: URL) async throws {
+        let suite = "recorder.session.audio.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let mockConfig = LiveTranslateConfiguration(enabled: true, endpoint: base + "/ok")
+        try mockConfig.save(defaults: defaults, allowLocalhost: true)
+        let sessionDir = FileManager.default.temporaryDirectory.appendingPathComponent("app-audio-sessions-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: sessionDir) }
+        let store = SessionStore(directory: sessionDir)
+
+        let app = AppModel(
+            defaults: defaults,
+            integrateSystem: false,
+            liveAllowLocalhost: true,
+            liveClientFactory: { LiveTranslateClient(allowLocalhost: true) },
+            liveKeyReader: { _ in "mock-only" },
+            sessionStore: store
+        )
+        defer { app.shutdown() }
+        app.audioSource = "file"; app.audioFileURL = audioURL
+        let waiter = Probe()
+
+        // 1. saveAudio defaults to true and automatically records raw local .m4a alongside LiveTranslate.
+        try check(app.saveAudio == true && app.effectiveSaveAudio == true, "saveAudio defaults to enabled")
+        app.start()
+        try await waiter.wait { app.finalText.count == 1 && app.state == "ready" }
+        let firstStored = try checkNotNil(store.load(id: app.activeSessionID), "first session saved")
+        try check(firstStored.hasAudio && firstStored.segments.count == 1, "segment 0 has recorded audio")
+        let seg0Rel = try checkNotNil(firstStored.segments[0].audioFile, "segment 0 audio_file")
+        let seg0URL = try checkNotNil(store.resolveAudioURL(for: firstStored.id, relativePath: seg0Rel), "segment 0 resolves")
+        try check(FileManager.default.fileExists(atPath: seg0URL.path), "segment 0 m4a file exists")
+        let seg0Mode = ((try? FileManager.default.attributesOfItem(atPath: seg0URL.path)[.posixPermissions]) as? NSNumber)?.intValue ?? -1
+        try check(seg0Mode == 0o600, "segment 0 m4a has 0600 permissions")
+        try check(firstStored.segments[0].audioMime == "audio/mp4" && (firstStored.segments[0].audioDurationMs ?? 0) > 0, "segment 0 mime and duration")
+        try check(app.displayedAudioTimeline?.entries.count == 1, "mini player timeline built for finished session")
+        try check(app.canSeekAudio(for: app.finalText[0]), "subtitle row is seekable when segment has audio")
+
+        // 2. Continue recording appends segment 1 with audio and stitches multi-segment virtual timeline.
+        app.start()
+        try await waiter.wait { app.finalText.count == 2 && app.state == "ready" }
+        let continued = try checkNotNil(store.load(id: app.activeSessionID), "continued session saved")
+        try check(continued.segments.count == 2 && continued.segments.allSatisfy(\.hasAudio), "both segments have audio")
+        try check(app.displayedAudioTimeline?.entries.count == 2, "virtual timeline stitches both segments")
+
+        // 3. Turning saveAudio off stops recording audio while still saving finalized text.
+        app.saveAudio = false
+        try check(defaults.object(forKey: AppModel.saveAudioKey) as? Bool == false, "saveAudio switch persisted")
+        app.start()
+        try await waiter.wait { app.finalText.count == 3 && app.state == "ready" }
+        let afterOff = try checkNotNil(store.load(id: app.activeSessionID), "third segment saved")
+        try check(afterOff.segments.count == 3 && !afterOff.segments[2].hasAudio, "segment 2 recorded no audio when saveAudio is off")
+        try check(!app.canSeekAudio(for: app.finalText[2]), "segment without audio is not seekable")
+
+        // 4. Zero-text audio-only session retention when a recording produces audio but no finalized text.
+        app.saveAudio = true
+        app.newSession()
+        // Use a silent-result mock session (a fake LiveTranslationSession that starts capture and ends cleanly without text).
+        final class NoTextLiveSession: LiveTranslationSession, @unchecked Sendable {
+            var onReady: (() -> Void)?
+            var onEvent: ((LiveTranslationSessionEvent) -> Void)?
+            var onEnd: ((String?) -> Void)?
+            private var receivedBytes = 0
+            func start(configuration: LiveTranslateConfiguration, key: String, sessionID: String) throws {
+                DispatchQueue.main.async { self.onReady?() }
+            }
+            func append(_ pcm: Data) -> Bool { receivedBytes += pcm.count; return true }
+            func finish() {
+                DispatchQueue.main.async {
+                    self.onEvent?(.update(.init(segmentID: "draft", startSample: 0, endSample: 1600,
+                        source: "partial-source", translation: "partial-translation", revision: 1,
+                        sourceDone: false, translationDone: false, committed: false)))
+                    self.onEnd?("mock disconnect")
+                }
+            }
+            func cancel() {}
+        }
+        let audioOnlyApp = AppModel(
+            defaults: defaults,
+            integrateSystem: false,
+            liveAllowLocalhost: true,
+            liveKeyReader: { _ in "mock-only" },
+            liveSessionFactory: { _ in NoTextLiveSession() },
+            sessionStore: store
+        )
+        defer { audioOnlyApp.shutdown() }
+        audioOnlyApp.audioSource = "file"; audioOnlyApp.audioFileURL = audioURL
+        audioOnlyApp.start()
+        try await waiter.wait { audioOnlyApp.state == "ready" && store.load(id: audioOnlyApp.activeSessionID) != nil }
+        let audioOnlyFile = try checkNotNil(store.load(id: audioOnlyApp.activeSessionID), "zero-text audio-only session retained")
+        try check(audioOnlyFile.rows.isEmpty && audioOnlyFile.hasAudio && audioOnlyFile.hasContent, "audio-only session has audio and content")
+        try check(audioOnlyFile.title.hasSuffix(" 录音会话"), "audio-only default title: \(audioOnlyFile.title)")
+
+        let shared: URL? = await withCheckedContinuation { continuation in
+            app.prepareAudioForSharing(afterOff.id) { continuation.resume(returning: $0) }
+        }
+        let copy = try checkNotNil(shared, "multi-segment share prepared")
+        try check(copy.lastPathComponent == SessionExport.audioFileName(afterOff), "share filename follows session rules")
+        try check(copy.path.hasPrefix(store.audioRoot.path + "/"), "share copy stays in private audio directory")
+        let copyMode = try FileManager.default.attributesOfItem(atPath: copy.path)[.posixPermissions] as? NSNumber
+        try check(copyMode?.intValue == 0o600, "share copy uses private permissions")
+        try check(SessionAudioMerger.audioDurationMs(of: copy) > 0, "merged share has audio")
+        // 5. clearAllSessionAudio deletes audio files, keeps text session intact, and removes audio-only session.
+        let bytesBefore = store.totalAudioBytes()
+        try check(bytesBefore > 0, "audio bytes > 0 before clear")
+        app.refreshSessions()
+        app.clearAllSessionAudio()
+        try check(store.totalAudioBytes() == 0, "audio bytes == 0 after clearAllSessionAudio")
+        try check(!FileManager.default.fileExists(atPath: copy.path), "clear removes the local share copy")
+        let keptText = try checkNotNil(store.load(id: afterOff.id), "text session preserved after clearAllSessionAudio")
+        try check(keptText.rows.count == 3 && !keptText.hasAudio, "text rows kept, audio metadata cleared")
+        try check(store.load(id: audioOnlyFile.id) == nil, "audio-only session removed by clearAllSessionAudio")
+        try check(app.displayedAudioTimeline == nil, "mini player hidden after clearAllSessionAudio")
+        print("PASS: AppModel local raw audio recording (#88), multi-segment timeline/seek, saveAudio toggle, zero-text retention and clearAllSessionAudio")
+    }
+
+    private static func checkNotNil<T>(_ value: T?, _ message: String) throws -> T {
+        guard let value else { throw LiveTestError(message: message) }
+        return value
     }
 }
 

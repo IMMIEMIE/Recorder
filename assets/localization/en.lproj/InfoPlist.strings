@@ -1,4 +1,4 @@
 "CFBundleDisplayName" = "Shengjian";
 "CFBundleName" = "Shengjian";
 "NSScreenCaptureUsageDescription" = "Shengjian captures system audio only when you select System Audio and start transcription. Screen images are never saved.";
-"NSMicrophoneUsageDescription" = "Shengjian uses your microphone when you start transcription. Local recognition and Hy-SimulMT keep audio on your Mac. API recognition and cloud LiveTranslate send audio to the selected service. Recordings are never saved.";
+"NSMicrophoneUsageDescription" = "Shengjian uses your microphone only when you start transcription. Local recognition and Hy-SimulMT keep audio on your Mac; API recognition and cloud LiveTranslate send audio to the selected service. Raw recordings are stored only in this Mac's private app directory by default, are never uploaded, and can be disabled or cleared anytime in Settings.";
