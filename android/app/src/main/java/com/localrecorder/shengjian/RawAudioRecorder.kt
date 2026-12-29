@@ -64,9 +64,9 @@ object RawAudioMuxer {
                             )
                         }
                         val created = MediaMuxer(tmpM4aFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                        muxer = created
                         trackIndex = created.addTrack(format)
                         created.start()
-                        muxer = created
                         started = true
                     }
                     info.offset = 0
@@ -144,30 +144,34 @@ class RawAudioRecorder(
     private var workerDone = false
     private var finalResult: SegmentAudio? = null
     private var finishCallback: ((SegmentAudio?) -> Unit)? = null
-    private var worker: Thread? = null
 
-    /**
-     * Checks free space and starts the dedicated background encoder thread.
-     * Returns null on success, or a [DegradeReason] if local recording cannot start (live
-     * translation should still continue normally).
-     */
-    fun start(): DegradeReason? {
-        if (!hasEnoughStorage(partFile.parentFile ?: partFile)) {
-            return DegradeReason.LOW_STORAGE
-        }
-        val parent = partFile.parentFile
-        if (parent != null && !parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
-            return DegradeReason.ENCODER_OR_IO_ERROR
-        }
-        val codec = try {
-            createAacEncoder()
-        } catch (_: Exception) {
-            return DegradeReason.ENCODER_OR_IO_ERROR
-        }
+    /** Disk checks and codec configuration must not delay opening the microphone. */
+    fun start() {
         accepting = true
-        stopRequested.set(false)
-        worker = Thread({ encodeLoop(codec) }, "raw-audio-encoder").also { it.start() }
-        return null
+        Thread({
+            val parent = partFile.parentFile
+            val codec = try {
+                if (!hasEnoughStorage(parent ?: partFile)) {
+                    workerFinished(null, DegradeReason.LOW_STORAGE)
+                    return@Thread
+                }
+                // A previous stop may be waiting for a retry after low storage. Never truncate it.
+                if (parent == null || Files.isSymbolicLink(parent.toPath()) ||
+                    parent.parentFile?.let { Files.isSymbolicLink(it.toPath()) } != false ||
+                    (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) ||
+                    partFile.exists() || finalM4aFile.exists() || Files.isSymbolicLink(partFile.toPath()) ||
+                    Files.isSymbolicLink(tmpM4aFile.toPath())
+                ) {
+                    workerFinished(null, DegradeReason.ENCODER_OR_IO_ERROR)
+                    return@Thread
+                }
+                createAacEncoder()
+            } catch (_: Exception) {
+                workerFinished(null, DegradeReason.ENCODER_OR_IO_ERROR)
+                return@Thread
+            }
+            encodeLoop(codec)
+        }, "raw-audio-encoder").start()
     }
 
     /** Strictly non-blocking tap called from the audio capture thread. */
@@ -223,7 +227,6 @@ class RawAudioRecorder(
 
     private fun encodeLoop(codec: MediaCodec) {
         var degradeReason: DegradeReason? = null
-        var encodedFrames = 0L
         var totalInputSamples = 0L
         val bufferInfo = MediaCodec.BufferInfo()
         var fos: FileOutputStream? = null
@@ -239,7 +242,10 @@ class RawAudioRecorder(
                 val pcm = queue.poll(50, TimeUnit.MILLISECONDS)
                 if (pcm != null) {
                     var offset = 0
+                    val inputDeadline = SystemClock.elapsedRealtime() + 2_500L
                     while (offset < pcm.size) {
+                        // A wedged codec must not leave the controller permanently finalizing.
+                        if (SystemClock.elapsedRealtime() >= inputDeadline) throw IllegalStateException("AAC input timeout")
                         val inIndex = codec.dequeueInputBuffer(10_000L)
                         if (inIndex >= 0) {
                             val inputBuffer = codec.getInputBuffer(inIndex)
@@ -255,12 +261,12 @@ class RawAudioRecorder(
                                 break
                             }
                         } else {
-                            encodedFrames += drainOutput(codec, bufferInfo, out, waitForEos = false)
+                            drainOutput(codec, bufferInfo, out, waitForEos = false)
                         }
                     }
-                    encodedFrames += drainOutput(codec, bufferInfo, out, waitForEos = false)
+                    drainOutput(codec, bufferInfo, out, waitForEos = false)
                 } else {
-                    encodedFrames += drainOutput(codec, bufferInfo, out, waitForEos = false)
+                    drainOutput(codec, bufferInfo, out, waitForEos = false)
                 }
 
                 val now = SystemClock.elapsedRealtime()
@@ -290,10 +296,10 @@ class RawAudioRecorder(
                         codec.queueInputBuffer(inIndex, 0, 0, eosPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         eosQueued = true
                     } else {
-                        encodedFrames += drainOutput(codec, bufferInfo, out, waitForEos = false)
+                        drainOutput(codec, bufferInfo, out, waitForEos = false)
                     }
                 }
-                encodedFrames += drainOutput(codec, bufferInfo, out, waitForEos = eosQueued)
+                drainOutput(codec, bufferInfo, out, waitForEos = eosQueued)
             }
             out.flush()
             try {
@@ -323,7 +329,20 @@ class RawAudioRecorder(
             }
         }
 
-        val result = finalizeMux(encodedFrames, degradeReason)
+        val result = try {
+            finalizeMux(degradeReason)
+        } catch (_: Exception) {
+            null
+        }
+        if (result == null && totalInputSamples > 0L && degradeReason == null) {
+            degradeReason = DegradeReason.ENCODER_OR_IO_ERROR
+        }
+        workerFinished(result, degradeReason)
+    }
+
+    private fun workerFinished(result: SegmentAudio?, degradeReason: DegradeReason?) {
+        accepting = false
+        queue.clear()
 
         val callback: ((SegmentAudio?) -> Unit)? = synchronized(finishLock) {
             finalResult = result
@@ -332,8 +351,8 @@ class RawAudioRecorder(
             finishCallback = null
             cb
         }
-        if (degradeReason != null && callback == null) {
-            onDegraded(degradeReason, result)
+        if (degradeReason != null) {
+            onDegraded(degradeReason, if (callback == null) result else null)
         }
         callback?.invoke(result)
     }
@@ -343,8 +362,7 @@ class RawAudioRecorder(
         info: MediaCodec.BufferInfo,
         out: BufferedOutputStream,
         waitForEos: Boolean,
-    ): Long {
-        var frames = 0L
+    ) {
         val deadline = SystemClock.elapsedRealtime() + 2_500L
         while (true) {
             val timeoutUs = if (waitForEos) 10_000L else 0L
@@ -366,7 +384,6 @@ class RawAudioRecorder(
                             outputBuffer.get(payload)
                             out.write(AdtsParser.buildAdtsHeader(payload.size))
                             out.write(payload)
-                            frames++
                         }
                     }
                     codec.releaseOutputBuffer(outIndex, false)
@@ -375,11 +392,10 @@ class RawAudioRecorder(
                 else -> break
             }
         }
-        return frames
     }
 
-    private fun finalizeMux(encodedFrames: Long, degradeReason: DegradeReason?): SegmentAudio? {
-        if (encodedFrames <= 0L || !partFile.isFile || partFile.length() < AdtsParser.ADTS_HEADER_SIZE) {
+    private fun finalizeMux(degradeReason: DegradeReason?): SegmentAudio? {
+        if (!partFile.isFile || partFile.length() < AdtsParser.ADTS_HEADER_SIZE) {
             partFile.delete()
             tmpM4aFile.delete()
             return null
@@ -388,7 +404,6 @@ class RawAudioRecorder(
         if (degradeReason == DegradeReason.LOW_STORAGE) {
             val free = availableStorageBytes(partFile.parentFile ?: partFile)
             if (free < partFile.length() + 2L * 1024L * 1024L) {
-                partFile.delete()
                 tmpM4aFile.delete()
                 return null
             }
@@ -405,12 +420,10 @@ class RawAudioRecorder(
                 )
             } catch (_: Exception) {
                 tmpM4aFile.delete()
-                partFile.delete()
                 null
             }
         }
         tmpM4aFile.delete()
-        partFile.delete()
         return null
     }
 

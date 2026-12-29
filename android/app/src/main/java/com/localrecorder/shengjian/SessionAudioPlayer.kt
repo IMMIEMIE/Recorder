@@ -104,6 +104,12 @@ class SessionAudioPlayer(
         )
     }
 
+    /** Retain the selection, not a player or audio focus, across Activity restarts. */
+    fun release() {
+        pause()
+        releasePlayerAndFocus()
+    }
+
     /** Releases playback and clears loaded session state. */
     fun clear() {
         releasePlayerAndFocus()
@@ -217,7 +223,7 @@ class SessionAudioPlayer(
             mp.setAudioAttributes(audioAttributes)
             mp.setDataSource(file.absolutePath)
             mp.setOnCompletionListener { completed ->
-                if (completed !== mediaPlayer) return@setOnCompletionListener
+                if (completed !== mediaPlayer || !state.isPlaying) return@setOnCompletionListener
                 onTrackCompleted()
             }
             mp.setOnErrorListener { failed, _, _ ->

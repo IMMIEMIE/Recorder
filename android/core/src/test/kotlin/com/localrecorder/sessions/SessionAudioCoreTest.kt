@@ -266,7 +266,7 @@ class SessionAudioCoreTest {
 
         val report = SessionAudioRecovery.recover(
             store = store,
-            activeRecordingId = idD,
+            isRecording = { it == idD },
             zone = zone,
             nowMs = { 1_795_414_000_000 },
             muxAdtsToM4a = stubMuxer,
@@ -364,5 +364,112 @@ class SessionAudioCoreTest {
         val textAndAudio = ended.last().second!!
         assertEquals("11-23 14:05 项目进度同步", textAndAudio.title)
         assertTrue(textAndAudio.hasAudio)
+    }
+
+    @Test
+    fun recoveryRepairsRenameBeforeJsonCommitAndRetriesTransientErrors() {
+        val store = SessionStore(folder.newFolder("recovery_retry"))
+        val previous = SessionRecord(idA, "Edited", true, 1000L, 2000L,
+            listOf(SessionSegment(1000L, 2000L, "en")),
+            listOf(SessionRow(0, SessionRow.KIND_TEXT, 0, "hello")))
+        store.save(previous)
+        fun place(file: File, bytes: ByteArray) {
+            file.parentFile!!.mkdirs()
+            file.writeBytes(bytes)
+        }
+        val part = store.segmentPartFile(idC, 0)
+        val adts = AdtsParser.buildAdtsHeader(5) + ByteArray(5)
+        place(part, adts)
+        place(store.segmentAudioFile(idA, 1), byteArrayOf(1))
+        place(store.segmentAudioFile(idB, 0), byteArrayOf(2))
+        val unreadable = store.segmentPartFile(idD, 0)
+        place(unreadable, adts)
+        File(store.directory, "$idD.json").writeText("invalid JSON")
+
+        fun recover(fail: Boolean) = SessionAudioRecovery.recover(
+            store, durationOfM4a = { 64L },
+            muxAdtsToM4a = { _, tmp ->
+                if (fail) null else { tmp.writeBytes(byteArrayOf(3)); 64L }
+            },
+        )
+
+        val report = recover(fail = true)
+        assertEquals(setOf(idA, idB), report.recoveredSessionIds)
+        val resumed = store.load(idA)!!
+        assertEquals("Edited", resumed.title)
+        assertEquals(2, resumed.segments.size)
+        assertEquals(2064L, resumed.segments.last().endedAtMs)
+        assertEquals("audio/$idA/seg-1.m4a", resumed.segments.last().audioFile)
+        assertTrue(store.load(idB)!!.hasAudio)
+        assertTrue(store.load(idB)!!.rows.isEmpty())
+        assertTrue(part.isFile)
+
+        store.beforeCommit = { throw java.io.IOException("out of space") }
+        assertTrue(recover(fail = false).recoveredSessionIds.isEmpty())
+        assertTrue(part.isFile)
+        assertTrue(store.segmentAudioFile(idC, 0).isFile)
+        store.beforeCommit = null
+        assertEquals(setOf(idC), recover(fail = false).recoveredSessionIds)
+        assertTrue(store.load(idC)!!.hasAudio)
+        assertFalse(part.exists())
+        assertTrue(unreadable.isFile)
+        assertTrue(recover(fail = false).recoveredSessionIds.isEmpty())
+    }
+
+    @Test
+    fun breakAndPartialRowsAloneNeverProduceASavedSession() {
+        val saved = mutableListOf<SessionRecord>()
+        val ended = mutableListOf<SessionRecord?>()
+        val recorder = SessionRecorder({ 1000L }, { _, _ -> Cancellable {} }, zone, object : SessionRecorder.Sink {
+            override fun save(record: SessionRecord) { saved += record }
+            override fun ended(id: String, record: SessionRecord?) { ended += record }
+        })
+        val rows = listOf(
+            SubtitleRow("marker", "", true, "", true, marker = "network"),
+            SubtitleRow("partial", "draft", false, "translation", false),
+        )
+        recorder.begin(null, idA, "zh")
+        recorder.observe(SessionSnapshot(state = SessionState.RECORDING, rows = rows))
+        recorder.flush()
+        recorder.finish()
+        assertNull(ended.single())
+        assertTrue(saved.isEmpty())
+
+        recorder.begin(null, idB, "zh")
+        recorder.observe(SessionSnapshot(state = SessionState.RECORDING, rows = rows))
+        recorder.finish(SegmentAudio("audio/$idB/seg-0.m4a", 64L))
+        val audioOnly = saved.single()
+        assertTrue(audioOnly.hasAudio)
+        assertTrue(audioOnly.rows.single().isBreak)
+        recorder.begin(audioOnly, idC, "ja")
+        recorder.observe(SessionSnapshot(state = SessionState.RECORDING, rows = rows))
+        recorder.flush()
+        recorder.finish()
+        assertEquals(audioOnly, ended.last())
+        assertEquals(listOf(audioOnly), saved)
+    }
+
+    @Test
+    fun captionOffsetUsesCapturedSpeechTimeAndPendingRemuxReservesItsSlot() {
+        var now = 1_000L
+        val saved = mutableListOf<SessionRecord>()
+        val recorder = SessionRecorder({ now }, { _, _ -> Cancellable {} }, zone, object : SessionRecorder.Sink {
+            override fun save(record: SessionRecord) { saved += record }
+            override fun ended(id: String, record: SessionRecord?) {}
+        })
+        recorder.begin(null, idA, "zh")
+        recorder.captureStarted(40_000L)
+        now += 8_000L // A delayed cloud result must still seek to the beginning of the utterance.
+        recorder.observe(SessionSnapshot(state = SessionState.RECORDING, rows = listOf(
+            SubtitleRow("text", "hello", true, "", true, audioStartMs = 40_750L),
+        )))
+        recorder.finish()
+        assertEquals(750L, saved.single().rows.single().offsetMs)
+        recorder.begin(saved.last(), idB, "en")
+        recorder.reserveAudioSegment()
+        recorder.finish()
+        assertEquals(2, saved.last().segments.size)
+        recorder.begin(saved.last(), idC, "ja")
+        assertEquals(2, recorder.currentSegmentIndex)
     }
 }

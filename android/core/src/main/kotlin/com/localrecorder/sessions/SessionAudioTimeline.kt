@@ -84,7 +84,7 @@ class SessionAudioTimeline(val tracks: List<AudioTrackSegment>) {
                 val file = segment.audioFile
                 val duration = segment.audioDurationMs
                 if (file != null && duration != null && duration > 0L &&
-                    SessionRecord.isValidAudioRelativePath(record.id, file) &&
+                    SessionRecord.isValidId(record.id) && file == SessionRecord.segmentAudioRelativePath(record.id, index) &&
                     exists(file)
                 ) {
                     tracks.add(AudioTrackSegment(index, file, duration, cursor))

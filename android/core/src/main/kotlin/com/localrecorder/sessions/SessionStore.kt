@@ -49,6 +49,7 @@ class SessionStore(val directory: File) {
         val expectedDir = audioDirectory(id).toPath().toAbsolutePath().normalize()
         val candidate = directory.toPath().toAbsolutePath().resolve(relativePath!!).normalize()
         if (!candidate.startsWith(expectedDir) || candidate.parent != expectedDir) return null
+        if (Files.isSymbolicLink(audioRoot.toPath()) || Files.isSymbolicLink(expectedDir) || Files.isSymbolicLink(candidate)) return null
         return candidate.toFile()
     }
 
@@ -89,7 +90,7 @@ class SessionStore(val directory: File) {
     fun delete(id: String): Boolean {
         if (!SessionRecord.isValidId(id)) return false
         val jsonDeleted = fileFor(id).delete()
-        val audioDeleted = deleteRecursivelySafe(audioDirectory(id))
+        val audioDeleted = !Files.isSymbolicLink(audioRoot.toPath()) && deleteRecursivelySafe(audioDirectory(id))
         return jsonDeleted || audioDeleted
     }
 

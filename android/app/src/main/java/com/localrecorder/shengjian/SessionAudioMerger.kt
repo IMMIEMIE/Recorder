@@ -5,11 +5,14 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import com.localrecorder.sessions.AdtsParser
+import com.localrecorder.sessions.SessionRecord
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.util.UUID
 
 /**
  * Lossless single-segment copy and multi-segment AAC `.m4a` merger built purely on Android's
@@ -18,6 +21,23 @@ import java.nio.ByteBuffer
 object SessionAudioMerger {
     private const val DEFAULT_BUFFER_BYTES = 256 * 1024
     private const val DEFAULT_FRAME_DURATION_US = 64_000L // 1024 samples / 16 kHz
+
+    /** Probes only files left without a JSON reference after an interrupted commit. */
+    fun durationOfM4a(file: File): Long? {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            val index = findAudioTrack(extractor)
+            if (index < 0) return 0L
+            val format = extractor.getTrackFormat(index)
+            if (!format.containsKey(MediaFormat.KEY_DURATION)) return null
+            format.getLong(MediaFormat.KEY_DURATION) / 1_000L
+        } catch (_: Exception) {
+            null
+        } finally {
+            extractor.release()
+        }
+    }
 
     /**
      * Exports one or more `.m4a` segment files into [outputStream] (used with ACTION_CREATE_DOCUMENT).
@@ -44,15 +64,18 @@ object SessionAudioMerger {
      * Prepares a named `.m4a` file under [shareDir] (`cacheDir/audio_export/`) for read-only
      * sharing via `FileProvider`. Cleans up stale prior exports first.
      */
-    fun prepareShareFile(audioFiles: List<File>, shareDir: File, targetFileName: String): File? {
+    fun prepareShareFile(audioFiles: List<File>, shareDir: File, sessionId: String, targetFileName: String): File? {
         val valid = audioFiles.filter { it.isFile && it.length() > 0L }
         if (valid.isEmpty()) return null
-        if (!shareDir.isDirectory && !shareDir.mkdirs() && !shareDir.isDirectory) return null
+        if (!SessionRecord.isValidId(sessionId)) return null
         pruneStaleExports(shareDir)
 
         val safeName = targetFileName.replace('/', '_').replace('\\', '_').ifBlank { "recording.m4a" }
-        val outputFile = File(shareDir, safeName)
-        val tmpFile = File.createTempFile(".share-", ".m4a.tmp", shareDir)
+        // The read grant for one share must never expose a later export with the same title.
+        val batch = File(File(shareDir, sessionId), UUID.randomUUID().toString())
+        if (!batch.mkdirs()) return null
+        val outputFile = File(batch, safeName)
+        val tmpFile = File.createTempFile(".share-", ".m4a.tmp", batch)
         return try {
             val ok = if (valid.size == 1) {
                 FileOutputStream(tmpFile).use { out -> copyFileToStream(valid[0], out) }
@@ -68,24 +91,29 @@ object SessionAudioMerger {
         } catch (_: Exception) {
             tmpFile.delete()
             null
+        } finally {
+            if (!outputFile.exists()) batch.delete()
         }
     }
 
     /** Removes stale exported/merged `.m4a` files in `cacheDir/audio_export/`. */
     fun pruneStaleExports(shareDir: File, maxAgeMs: Long = 30L * 60L * 1_000L) {
-        if (!shareDir.isDirectory) return
-        val cutoff = System.currentTimeMillis() - maxAgeMs
-        shareDir.listFiles()?.forEach { file ->
-            if (file.isFile && (file.name.endsWith(".tmp") || file.lastModified() < cutoff)) {
-                file.delete()
-            }
-        }
+        cleanCache(shareDir, System.currentTimeMillis() - maxAgeMs)
     }
 
-    /** Clears all cached export files (e.g. on startup or when clearing all audio). */
     fun clearExportCache(shareDir: File) {
-        if (!shareDir.isDirectory) return
-        shareDir.listFiles()?.forEach { if (it.isFile) it.delete() }
+        cleanCache(shareDir, Long.MAX_VALUE)
+    }
+
+    private fun cleanCache(file: File, cutoff: Long) {
+        if (Files.isSymbolicLink(file.toPath())) {
+            file.delete()
+        } else if (file.isDirectory) {
+            file.listFiles()?.forEach { cleanCache(it, cutoff) }
+            file.delete() // succeeds only if empty
+        } else if (file.name.endsWith(".tmp") || file.lastModified() < cutoff) {
+            file.delete()
+        }
     }
 
     internal fun mergeSegmentsToFile(files: List<File>, outputFile: File): Boolean {
@@ -104,7 +132,7 @@ object SessionAudioMerger {
                 try {
                     extractor.setDataSource(file.absolutePath)
                     val trackIdx = findAudioTrack(extractor)
-                    if (trackIdx < 0) continue
+                    if (trackIdx < 0) return false
                     val format = extractor.getTrackFormat(trackIdx)
                     val maxInputSize = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                         format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
@@ -119,9 +147,9 @@ object SessionAudioMerger {
 
                     if (muxer == null) {
                         val created = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                        muxer = created
                         muxerTrack = created.addTrack(format)
                         created.start()
-                        muxer = created
                         started = true
                     }
 
@@ -154,10 +182,9 @@ object SessionAudioMerger {
                         if (!extractor.advance()) break
                     }
 
-                    if (wroteInSegment) {
-                        val stepUs = frameDurationUs.coerceAtLeast(DEFAULT_FRAME_DURATION_US / 4L)
-                        basePtsUs = maxOf(basePtsUs + segmentMaxRelPtsUs + stepUs, lastWrittenPtsUs + stepUs)
-                    }
+                    if (!wroteInSegment) return false
+                    val stepUs = frameDurationUs.coerceAtLeast(DEFAULT_FRAME_DURATION_US / 4L)
+                    basePtsUs = maxOf(basePtsUs + segmentMaxRelPtsUs + stepUs, lastWrittenPtsUs + stepUs)
                 } finally {
                     try {
                         extractor.release()

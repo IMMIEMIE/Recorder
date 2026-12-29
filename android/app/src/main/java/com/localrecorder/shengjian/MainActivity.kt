@@ -748,7 +748,7 @@ private fun TranscriptScreen(
             controller.dismissMessages()
         }
     }
-    val startEnabled = session.state != SessionState.FINISHING && !ui.finalizingAudio && (active || selectedId == null || ui.viewed != null)
+    val startEnabled = session.state != SessionState.FINISHING && !ui.finalizingAudio && !ui.clearingAudio && (active || selectedId == null || ui.viewed != null)
     val toggleRecording = { if (active) controller.stop() else if (!ui.hasKey) onSettings() else requestStart() }
     fun enterDialogue() {
         if (active && !ui.viewingRecording) controller.select(ui.recordingId)
@@ -946,7 +946,7 @@ private fun TranscriptScreen(
             ) { padding ->
                 Column(Modifier.padding(padding).fillMaxSize()) {
                     val viewedRecord = ui.viewed
-                    if (!ui.viewingRecording && selectedId != null && viewedRecord != null && ui.audioPlayback.hasAudio && ui.audioPlayback.sessionId == viewedRecord.id) {
+                    if (ui.playbackAllowed && selectedId != null && viewedRecord != null && ui.audioPlayback.hasAudio && ui.audioPlayback.sessionId == viewedRecord.id) {
                         SessionAudioPlayerBar(
                             playback = ui.audioPlayback,
                             exportingAudio = ui.exportingAudio,
@@ -1003,7 +1003,7 @@ private fun TranscriptScreen(
                             onCopyRow = { row ->
                                 copyText(listOf(row.translation, row.source).filter { it.isNotBlank() }.joinToString("\n"))
                             },
-                            audioReady = !ui.viewingRecording && ui.audioPlayback.hasAudio && ui.audioPlayback.sessionId == selectedId,
+                            audioReady = ui.playbackAllowed && ui.audioPlayback.hasAudio && ui.audioPlayback.sessionId == selectedId,
                             canSeekRow = { key -> controller.canSeekSubtitleRow(key) },
                             onSeekRow = { key -> controller.seekAudioToSubtitleRow(key) },
                             onCopyText = ::copyText,

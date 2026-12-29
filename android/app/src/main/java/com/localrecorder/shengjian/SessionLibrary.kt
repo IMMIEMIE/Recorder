@@ -45,7 +45,8 @@ class SessionLibrary(
             try {
                 SessionAudioRecovery.recover(
                     store = store,
-                    activeRecordingId = activeRecordingId(),
+                    isRecording = { id -> activeRecordingId() == id },
+                    durationOfM4a = SessionAudioMerger::durationOfM4a,
                     zone = ZoneId.systemDefault(),
                     muxAdtsToM4a = RawAudioMuxer::muxAdtsToM4a,
                 )
@@ -91,9 +92,11 @@ class SessionLibrary(
         }
     }
 
+    /** Re-enabling persistence must never flush a session created or edited while it was off. */
+    fun isTemporary(id: String): Boolean = memory.containsKey(id)
+
     fun save(record: SessionRecord, persist: Boolean) {
-        if (persist) {
-            memory.remove(record.id)
+        if (persist && !isTemporary(record.id)) {
             disk[record.id] = record.summary
             io.execute {
                 try {
@@ -155,9 +158,10 @@ class SessionLibrary(
      * Deletes all recorded audio files while preserving text transcripts; empty audio-only sessions
      * are removed and their IDs delivered to [done] on the main thread.
      */
-    fun clearAllAudio(zone: ZoneId, done: (removedIds: List<String>, remainingBytes: Long) -> Unit) {
+    fun clearAllAudio(zone: ZoneId, done: (removedIds: List<String>, remainingBytes: Long, success: Boolean) -> Unit) {
         io.execute {
-            val removed = store.clearAllAudio(zone)
+            val result = runCatching { store.clearAllAudio(zone) }
+            val removed = result.getOrDefault(emptyList())
             val refreshed = store.list().map { it.summary }
             val bytes = store.totalAudioBytes()
             main.post {
@@ -179,7 +183,7 @@ class SessionLibrary(
                 val allRemoved = (removedSet + memoryRemoved).toList()
                 onAudioStorageChanged(bytes)
                 onChange()
-                done(allRemoved, bytes)
+                done(allRemoved, bytes, result.isSuccess && bytes == 0L)
             }
         }
     }

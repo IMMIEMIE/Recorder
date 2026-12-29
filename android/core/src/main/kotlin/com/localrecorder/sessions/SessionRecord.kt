@@ -133,6 +133,8 @@ data class SessionRecord(
 
         private val ID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
+        private val AUDIO_FILENAME = Regex("""seg-(0|[1-9][0-9]*)\.m4a""")
+
         /** Lowercase UUIDs only: the ID is also the file name. */
         fun isValidId(id: String): Boolean = ID.matches(id)
 
@@ -153,10 +155,7 @@ data class SessionRecord(
             val prefix = "audio/$sessionId/"
             if (!relativePath.startsWith(prefix)) return false
             val fileName = relativePath.removePrefix(prefix)
-            if (fileName.isEmpty() || fileName == "." || fileName == ".." || fileName.contains('/') || fileName.contains("..")) {
-                return false
-            }
-            return true
+            return AUDIO_FILENAME.matches(fileName)
         }
 
         /**
@@ -183,7 +182,7 @@ data class SessionRecord(
                         endedAtMs = if (item.isNull("ended_at_ms")) null else item.getLong("ended_at_ms"),
                         targetLanguage = if (item.isNull("target_language")) null else item.getString("target_language"),
                         mode = item.getString("mode"),
-                        audioFile = if (item.isNull("audio_file")) null else item.opt("audio_file") as? String,
+                        audioFile = (item.opt("audio_file") as? String)?.takeIf { it == segmentAudioRelativePath(id, index) },
                         audioDurationMs = if (item.isNull("audio_duration_ms")) null else (item.opt("audio_duration_ms") as? Number)?.toLong(),
                         audioMime = if (item.isNull("audio_mime")) null else item.opt("audio_mime") as? String,
                     )

@@ -104,7 +104,7 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
     val context = LocalContext.current
     val activity = context.findComponentActivity()
     val interfaceLanguage by AppLocale.language.collectAsStateWithLifecycle()
-    val recording = ui.session.state != SessionState.IDLE
+    val recording = ui.session.state != SessionState.IDLE || ui.recordingId != null
     val errorLogCount by controller.errorLog.count.collectAsStateWithLifecycle()
     SettingsLayout(back = ::leave, recording = recording, service = {
         if (recording) {
@@ -164,10 +164,10 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
             enabled = !ui.testing && ui.session.state != SessionState.FINISHING,
             onConfig = { change -> if (commitService()) controller.saveSettings(change(controller.ui.value.config), "", controller.ui.value.options) },
             onOptions = { change -> if (commitService()) controller.saveSettings(controller.ui.value.config, "", change(controller.ui.value.options)) },
-            canClear = ui.sessions.isNotEmpty() && ui.recordingId == null && !ui.finalizingAudio,
+            canClear = ui.sessions.isNotEmpty() && ui.playbackAllowed && !ui.finalizingAudio,
             clear = { confirmClear = true },
             audioStorageBytes = ui.audioStorageBytes,
-            canClearAudio = ui.audioStorageBytes > 0L && ui.recordingId == null && !ui.finalizingAudio,
+            canClearAudio = ui.audioStorageBytes > 0L && ui.playbackAllowed && !ui.finalizingAudio,
             clearAudioOnly = { confirmClearAudio = true },
             recording = recording,
             overlayPermissionGranted = ui.overlayPermissionGranted,
@@ -598,7 +598,7 @@ internal fun PreferenceGroups(
             label = stringResource(R.string.save_history),
             subtitle = stringResource(R.string.history_brief),
             value = options.saveSessions,
-            enabled = enabled,
+            enabled = enabled && !recording,
         ) { value -> onOptions { it.copy(saveSessions = value) } }
 
         HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.7f))

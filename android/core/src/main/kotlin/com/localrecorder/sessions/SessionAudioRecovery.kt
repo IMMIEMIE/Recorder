@@ -14,7 +14,7 @@ import java.time.ZoneId
  * synthesis, and orphan cleanup path is verified offline in `:core:test`.
  */
 object SessionAudioRecovery {
-    private val PART_FILE_REGEX = Regex("^seg-([0-9]+)\\.aac\\.part$")
+    private val AUDIO_NAME = Regex("""seg-(0|[1-9][0-9]*)\.(aac\.part|m4a)""")
 
     data class RecoveryReport(
         val recoveredSessionIds: Set<String> = emptySet(),
@@ -31,13 +31,14 @@ object SessionAudioRecovery {
 
     fun recover(
         store: SessionStore,
-        activeRecordingId: String? = null,
         zone: ZoneId = ZoneId.systemDefault(),
         nowMs: () -> Long = { System.currentTimeMillis() },
+        isRecording: (String) -> Boolean = { false },
+        durationOfM4a: (File) -> Long? = { null },
         muxAdtsToM4a: (partFile: File, tmpM4aFile: File) -> Long?,
     ): RecoveryReport {
         val audioRoot = store.audioRoot
-        if (!audioRoot.isDirectory) return RecoveryReport()
+        if (!audioRoot.isDirectory || Files.isSymbolicLink(audioRoot.toPath())) return RecoveryReport()
 
         val recoveredSessions = LinkedHashSet<String>()
         var cleanedTempFiles = 0
@@ -48,73 +49,83 @@ object SessionAudioRecovery {
             if (!dir.isDirectory || Files.isSymbolicLink(dir.toPath())) continue
             val sessionId = dir.name
             if (!SessionRecord.isValidId(sessionId)) continue
-            if (sessionId == activeRecordingId) continue
+            if (isRecording(sessionId)) continue
+            val existing = store.load(sessionId)
+            // Unreadable/newer session data must not be replaced, including its audio.
+            if (existing == null && File(store.directory, "$sessionId.json").exists()) continue
 
-            // 1. Remove any leftover `.m4a.tmp` files from an interrupted mux.
-            dir.listFiles().orEmpty().forEach { file ->
-                if (file.isFile && file.name.endsWith(".m4a.tmp")) {
+            val indices = sortedSetOf<Int>()
+            for (file in dir.listFiles().orEmpty()) {
+                if (!file.isFile || Files.isSymbolicLink(file.toPath())) continue
+                if (file.name.endsWith(".m4a.tmp")) {
                     if (file.delete()) cleanedTempFiles++
+                    continue
                 }
+                val match = AUDIO_NAME.matchEntire(file.name) ?: continue
+                val index = match.groupValues[1].toIntOrNull() ?: continue
+                // Do not allocate arbitrarily many empty slots from a malformed file name.
+                if (index <= (existing?.segments?.size ?: 0) + 10_000) indices += index
             }
 
-            // 2. Recover any leftover `seg-<index>.aac.part` ADTS streams.
-            val partFiles = dir.listFiles().orEmpty()
-                .mapNotNull { file ->
-                    if (!file.isFile) return@mapNotNull null
-                    val match = PART_FILE_REGEX.matchEntire(file.name) ?: return@mapNotNull null
-                    val segIdx = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
-                    segIdx to file
+            val recovered = ArrayList<RecoveredSegment>()
+            var retry = false
+            for (index in indices) {
+                val part = store.segmentPartFile(sessionId, index)
+                val final = store.segmentAudioFile(sessionId, index)
+                val tmp = store.segmentTempFile(sessionId, index)
+                if (listOf(part, final, tmp).any { Files.isSymbolicLink(it.toPath()) }) continue
+                val relativePath = SessionRecord.segmentAudioRelativePath(sessionId, index)
+                val current = existing?.segments?.getOrNull(index)
+                if (final.isFile && final.length() > 0 && current?.audioFile == relativePath && current.hasAudio) {
+                    if (current.endedAtMs == null) {
+                        recovered += RecoveredSegment(index, relativePath, current.audioDurationMs!!, final.lastModified())
+                    }
+                    if (part.delete()) cleanedTempFiles++
+                    continue
                 }
-                .sortedBy { it.first }
 
-            val recoveredSegments = ArrayList<RecoveredSegment>()
-            for ((segIndex, partFile) in partFiles) {
-                val mtime = partFile.lastModified().takeIf { it > 0L } ?: nowMs()
-                val tmpM4a = store.segmentTempFile(sessionId, segIndex)
-                val finalM4a = store.segmentAudioFile(sessionId, segIndex)
-                val durationMs = try {
-                    if (partFile.length() > 0L) muxAdtsToM4a(partFile, tmpM4a) else null
+                // A process can die after atomic rename but before the JSON writer commits.
+                val mtime = (if (part.isFile) part else final).lastModified().takeIf { it > 0 } ?: nowMs()
+                try {
+                    var duration = if (final.isFile && final.length() > 0) durationOfM4a(final) else 0L
+                    if ((duration ?: 0L) <= 0L && part.isFile) {
+                        // Only discard streams with no complete frame. A low disk or codec failure
+                        // must leave the original stream in place for a future launch.
+                        if (!hasCompleteFrame(part)) {
+                            if (part.delete()) cleanedTempFiles++
+                        } else {
+                            duration = muxAdtsToM4a(part, tmp)
+                            if (duration == null || duration <= 0L || !tmp.isFile || tmp.length() <= 0L) {
+                                retry = true
+                                continue
+                            }
+                            moveAtomically(tmp, final)
+                        }
+                    }
+                    if (duration == null) {
+                        retry = true
+                    } else if (duration > 0L) {
+                        recovered += RecoveredSegment(index, relativePath, duration, mtime)
+                    }
                 } catch (_: Exception) {
-                    null
-                }
-                if (durationMs != null && durationMs > 0L && tmpM4a.isFile && tmpM4a.length() > 0L) {
-                    moveAtomically(tmpM4a, finalM4a)
-                    partFile.delete()
-                    recoveredSegments.add(
-                        RecoveredSegment(
-                            index = segIndex,
-                            relativePath = SessionRecord.segmentAudioRelativePath(sessionId, segIndex),
-                            durationMs = durationMs,
-                            lastModifiedMs = mtime,
-                        ),
-                    )
-                } else {
-                    if (tmpM4a.exists()) tmpM4a.delete()
-                    if (partFile.delete()) cleanedTempFiles++
+                    retry = true
+                } finally {
+                    tmp.delete()
                 }
             }
 
-            // 3. Reconcile recovered audio with `<sessionId>.json` or clean orphan directories.
-            val jsonFile = File(store.directory, "$sessionId.json")
-            val jsonExists = jsonFile.isFile
-            val existingRecord = if (jsonExists) store.load(sessionId) else null
-
-            when {
-                existingRecord != null && recoveredSegments.isNotEmpty() -> {
-                    val updated = mergeRecoveredIntoExisting(existingRecord, recoveredSegments, zone)
-                    store.save(updated)
-                    recoveredSessions.add(sessionId)
+            if (recovered.isNotEmpty()) {
+                val record = if (existing != null) mergeRecoveredIntoExisting(existing, recovered, zone)
+                    else createAudioOnlyRecord(sessionId, recovered, zone, nowMs())
+                try {
+                    store.save(record)
+                } catch (_: Exception) {
+                    continue
                 }
-                !jsonExists && recoveredSegments.isNotEmpty() -> {
-                    val created = createAudioOnlyRecord(sessionId, recoveredSegments, zone, nowMs())
-                    store.save(created)
-                    recoveredSessions.add(sessionId)
-                }
-                !jsonExists && recoveredSegments.isEmpty() -> {
-                    // Orphan directory with no matching session JSON and no recoverable audio.
-                    if (deleteRecursivelySafe(dir)) removedOrphanDirs++
-                }
-                // If jsonExists && existingRecord == null (corrupt or newer schema_version), leave untouched.
+                for (item in recovered) store.segmentPartFile(sessionId, item.index).delete()
+                recoveredSessions.add(sessionId)
+            } else if (existing == null && !retry) {
+                if (deleteRecursivelySafe(dir)) removedOrphanDirs++
             }
 
             // Remove directory if empty after cleanup.
@@ -128,6 +139,14 @@ object SessionAudioRecovery {
             cleanedTempFiles = cleanedTempFiles,
             removedOrphanDirs = removedOrphanDirs,
         )
+    }
+
+    /** ADTS frame length is a 13-bit unsigned value, including its header. */
+    private fun hasCompleteFrame(part: File): Boolean {
+        if (part.length() < AdtsParser.ADTS_HEADER_SIZE) return false
+        val prefix = ByteArray(minOf(8191L, part.length()).toInt())
+        java.io.DataInputStream(part.inputStream()).use { it.readFully(prefix) }
+        return AdtsParser.parseHeader(prefix) != null
     }
 
     private fun mergeRecoveredIntoExisting(

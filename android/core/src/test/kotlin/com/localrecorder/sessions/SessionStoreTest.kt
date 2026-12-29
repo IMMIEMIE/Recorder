@@ -133,6 +133,13 @@ class SessionStoreTest {
         assertNull(store.resolveAudioFile(a, "audio/$a/.."))
         assertNull(store.resolveAudioFile(a, "audio/$a\\seg-0.m4a"))
         assertNull(store.resolveAudioFile("../$a", validRel))
+        assertNull(store.resolveAudioFile(a, "audio/$a/seg-0.aac.part"))
+        assertNull(store.resolveAudioFile(a, "audio/$a/seg-00.m4a"))
+        store.audioDirectory(a).mkdirs()
+        val link = store.segmentAudioFile(a, 0).toPath()
+        java.nio.file.Files.createSymbolicLink(link, folder.newFile("outside").toPath())
+        assertNull(store.resolveAudioFile(a, validRel))
+        java.nio.file.Files.delete(link)
 
         store.save(record(a, 10))
         store.save(record(b, 20))

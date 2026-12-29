@@ -61,6 +61,8 @@ class SessionRecorder(
 
     private var segment = 0
     private var segmentStart = 0L
+    private var audioOriginMs: Long? = null
+    private var awaitingRecovery = false
     private var segmentAudio: SegmentAudio? = null
     private var earlier: List<SessionRow> = emptyList()
     private val keys = ArrayList<String>()
@@ -79,6 +81,8 @@ class SessionRecorder(
         base = existing
         segment = start.segments.size
         segmentStart = now
+        audioOriginMs = null
+        awaitingRecovery = false
         segmentAudio = null
         earlier = start.rows
         keys.clear()
@@ -90,6 +94,16 @@ class SessionRecorder(
         val started = start.copy(segments = start.segments + SessionSegment(now, null, targetLanguage, mode))
         record = started
         return started
+    }
+
+    /** [SubtitleRow.audioStartMs] is measured on the monotonic capture clock, not the wall clock. */
+    fun captureStarted(elapsedMs: Long) {
+        if (record != null && audioOriginMs == null) audioOriginMs = elapsedMs
+    }
+
+    /** An appended segment's slot must not be reused while its ADTS file awaits a retry. */
+    fun reserveAudioSegment() {
+        awaitingRecovery = true
     }
 
     /** Attaches finalized local raw audio metadata for the currently open segment. */
@@ -174,9 +188,17 @@ class SessionRecorder(
         pending = null
         val current = record ?: return
         // A new session is written only once it has text or valid raw audio.
-        if (!dirty || (base == null && rows.isEmpty() && segmentAudio?.isValid != true)) return
+        if (!dirty) return
         dirty = false
-        sink.save(current)
+        if (rows.any { !it.isBreak } || segmentAudio?.isValid == true) {
+            sink.save(current)
+        } else {
+            // An early rename may change the base, but a break alone must not append a segment.
+            val previous = base ?: return
+            if (current.title != previous.title || current.titleEdited != previous.titleEdited) {
+                sink.save(previous.copy(title = current.title, titleEdited = current.titleEdited))
+            }
+        }
     }
 
     /** Ends the segment; safe to call more than once. Optionally attaches finalized segment audio. */
@@ -190,7 +212,7 @@ class SessionRecorder(
         val effectiveAudio = audio?.takeIf { it.isValid } ?: segmentAudio?.takeIf { it.isValid }
         segmentAudio = null
         val final: SessionRecord? = when {
-            rows.isNotEmpty() || effectiveAudio != null -> {
+            rows.any { !it.isBreak } || effectiveAudio != null || (previous != null && awaitingRecovery) -> {
                 val now = clock()
                 val segments = current.segments.toMutableList()
                 val last = segments.last()
@@ -223,7 +245,9 @@ class SessionRecorder(
             else -> ""
         }
         if (row.source.isEmpty() && translation.isEmpty()) return existing
-        return SessionRow(segment, SessionRow.KIND_TEXT, existing?.offsetMs ?: offset, row.source, translation,
+        val origin = audioOriginMs
+        val capturedOffset = if (origin != null) row.audioStartMs?.let { (it - origin).coerceAtLeast(0) } else null
+        return SessionRow(segment, SessionRow.KIND_TEXT, capturedOffset ?: existing?.offsetMs ?: offset, row.source, translation,
             targetLanguage = target,
             sourceLanguage = row.sourceLanguage, speaker = row.speaker, languageSwitch = row.languageSwitch)
     }

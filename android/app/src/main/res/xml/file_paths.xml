@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- Read-only access limited strictly to recorded session audio and temporary audio exports. -->
-    <files-path name="session_audio" path="sessions/audio/" />
+    <!-- Only temporary exports receive a read grant. -->
     <cache-path name="audio_export" path="audio_export/" />
 </paths>
