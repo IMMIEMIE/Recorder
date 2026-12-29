@@ -4,6 +4,10 @@
 
 分阶段计划见 [`docs/ANDROID-PLAN.md`](../docs/ANDROID-PLAN.md)。
 
+## 真机验收
+
+每次验收都使用[固定朗读稿与验收标准](ACCEPTANCE.md)。同一份稿子依次测试单人翻译、中英双人和中日双人，按句子编号记录问题，便于跨版本对比。录音默认开启，请勿朗读真实隐私信息。
+
 ## 构建
 
 需要能启动 Gradle 的任意 JDK（包括 Android Studio 自带的 JBR）：Gradle 守护进程固定使用 JDK 17，本机没有时会按 `gradle/gradle-daemon-jvm.properties` 自动下载。命令行构建若没有 `java`，可先 `export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"`。
