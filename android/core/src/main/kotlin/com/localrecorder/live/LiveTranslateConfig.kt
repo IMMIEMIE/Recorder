@@ -69,6 +69,21 @@ data class LiveTranslateConfig(
 
     /** A text-only service (Soniox) keeps the preference for the other services but plays nothing itself. */
     fun withProviderCapabilities(): LiveTranslateConfig = if (audioOutput && !speechOutputActive) copy(audioOutput = false) else this
+
+    /**
+     * Builds a directed per-lane config for dialogue mode without mutating saved preferences.
+     * For volc-ast, preserves an explicit "zhen" sourceLanguage only on zh <-> en pairs.
+     */
+    fun directed(from: String, to: String): LiveTranslateConfig {
+        if (!profile.isVolcAst) return copy(language = to)
+        val keepZhen = profile.sourceLanguage.trim() == "zhen" && setOf(from, to) == setOf("zh", "en")
+        val nextSource = if (keepZhen) "zhen" else from
+        return copy(
+            catalog = catalog.using(profile.copy(sourceLanguage = nextSource)),
+            language = to,
+        )
+    }
+
     val languageName: String get() = LANGUAGES.firstOrNull { it.first == language }?.second ?: language
 
     /** Separate credential namespace per endpoint, as on macOS. */

@@ -20,6 +20,10 @@ data class SubtitleRow(
     /** Display name attached to the first text row after a confirmed switch, as required by the export format. */
     val languageSwitch: String? = null,
     val markerMessage: LiveMessage? = null,
+    val translationA: String = "",
+    val translationADone: Boolean = false,
+    val translationB: String = "",
+    val translationBDone: Boolean = false,
 )
 
 data class SessionSnapshot(
