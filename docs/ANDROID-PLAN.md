@@ -30,7 +30,7 @@
 - 原文和译文只按 ID 关联（`conversation.item.created` 的 `previous_item_id`），不按文本或到达顺序；重复的 `event_id` 忽略；不对重复说出的内容去重。
 - 停止时先停麦克风并等待最后一块音频入队，再发 `session.finish`，等待 `session.finished` 收尾（30 秒超时，已收到的文字保留）。
 - 发送队列上限约 320 KB 原始 PCM；等待播放的译音上限 30 秒。
-- 不保存录音、译音和未定稿的字幕；已定稿的原文和译文按 `docs/SESSIONS.md` 保存为会话（默认开启，可在设置中关闭），只存本机、不参与备份和设备迁移。API Key 按 `livetranslate:<endpoint>` 区分并加密保存；错误信息不回显服务端载荷和密钥。
+- 译音和未定稿的字幕仅留在内存。原始录音、定稿的原文和译文按 `docs/SESSIONS.md` 保存为会话（默认开启，可在设置中关闭），只存本机、不参与备份和设备迁移。API Key 按 `livetranslate:<endpoint>` 区分并加密保存；错误信息不回显服务端载荷和密钥。
 - 会话文件格式、默认标题、导出内容与文件名和 macOS 完全一致（`docs/SESSIONS.md`，夹具 `tests/fixtures/session_export/`）。
 - 设置 JSON 与 macOS 的 `livetranslate.configuration.v1` 字段一致。
 
@@ -96,7 +96,7 @@
 
 - ✅ 正式签名（keystore 不入库，通过 CI Secret 注入）、R8 + 资源压缩、体积上限 10 MB（`scripts/check_android_apk.sh`）；推送 `v<版本>` 标签由 `.github/workflows/release.yml` 构建签名 APK 并上传到 GitHub Release。
 - 与 macOS 统一版本号、同一 Release 同时发布 DMG 与 APK（issue #13）。
-- 隐私政策（音频仅发往所配置的服务、不保存录音），应用商店素材；国内安卓商店与 Google Play 的权限说明（麦克风前台服务）。
+- 隐私政策（实时音频仅发往所配置的服务，原始录音默认保存在本机并可关闭或清理），应用商店素材；国内安卓商店与 Google Play 的权限说明（麦克风前台服务）。
 - 发布说明写入 `docs/RELEASE-ANDROID-*.md`。
 
 ## 开发与验证

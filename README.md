@@ -97,8 +97,8 @@ open "dist/声笺.app"
 Both apps follow the system language by default. To choose Simplified Chinese, Traditional Chinese, English, Japanese, Korean, Spanish, French, German, or Tamil, open **Settings → Transcription → Interface language** on macOS or **Settings → Interface language** on Android. On Android 13 and later, you can also use the system’s app language settings.
 两端默认跟随系统。要选择简体中文、繁体中文、英语、日语、韩语、西班牙语、法语、德语或泰米尔语，请打开 macOS 的**设置 → 转写 → 界面语言**或 Android 的**设置 → 界面语言**。Android 13 及以上也可通过系统的应用语言设置切换。
 
-Each recording belongs to a session in the sidebar (Today / Yesterday / Previous 7 days / Older). Select a past session to read it, then **Continue recording** to append to it; rename, export or delete sessions from the right-click menu. Export writes TXT or Markdown with both languages, source only, or translation only.
-每次录制都属于侧栏中的一个会话（今天 / 昨天 / 7 天内 / 更早）。选中历史会话即可查看，点**继续录制**会在其后追加；右键可重命名、导出或删除。导出支持 TXT 或 Markdown，内容可选双语、仅原文或仅译文。
+Select a session in the sidebar to review it or **Continue recording**. Click a caption to play the original audio at that point. Right-click to copy text. The player joins recorded segments in order, supports 0.75× to 2× playback, and lets you save or share one M4A file. You can still export TXT or Markdown in both languages, source only, or translation only.
+选中侧栏里的会话即可回看或**继续录制**。有录音的字幕可以点按定位回放，右键复制文字。播放器按顺序连续播放各段录音，支持 0.75～2 倍速，也可保存或分享合并后的 M4A 文件。即使没有定稿文字，录音仍会保留。文字仍可按双语、仅原文或仅译文导出为 TXT 或 Markdown。
 
 The default shortcut is `Control + Option + Space`. Open subtitle mode from the toolbar or menu bar. Subtitles show only the latest lines (YouTube-style bars or shadowed text); drag them or use the arrow keys (Shift: faster, Option: finer) while they are focused, and right-click for size, lines, background and translation. In the main window, new text no longer pulls you down while you read earlier lines; use “回到底部” (⌘↓) to jump back and follow again.
 默认快捷键为 `Control + Option + Space`；可从工具栏或菜单栏打开字幕模式。字幕只显示最新几行文字（每行半透明底色，或仅文字带阴影）；可拖动，或在字幕获得焦点时用方向键移动（⇧ 加速、⌥ 微调），右键可调整字号、行数、背景与译文。主窗口中向上翻看历史时，新文字不会再强制滚到底部；点「回到底部」（⌘↓）即可返回并继续自动跟随。
@@ -124,7 +124,7 @@ API 识别请填写 Base URL（如 `https://api.example.com/v1`）和支持 `POS
 
 点击**保存 / 启用**，可先用**测试连接**确认密钥和模型权限，再回到主窗口开始转写。若已开启 LiveTranslate 独立模式，先在 LiveTranslate 页将它关闭。测试连接只启动识别任务，不采集或发送音频。
 
-录音期间，音频约每 100 ms 一帧持续发送到服务端，识别中的文字实时显示；服务端检测到停顿后定稿整句，定稿句照常进入逐句翻译。停顿时长用转写设置中的「停顿定稿」调整（对应服务端 `max_sentence_silence`），「语言」设置作为识别语种提示。全部录音都会上传，按音频时长计费（模型页标价 ¥0.00033/秒）。密钥只在原生客户端使用，不交给本地推理后端或写入配置文件。早期版本保存的其他地址或模型（如千问实时语音 `…/api-ws/v1/realtime`）会自动改为上述固定值，并沿用已保存的密钥。阿里云百炼的密钥不能用于此接口。
+录音期间，音频约每 100 ms 一帧持续发送到服务端，识别中的文字实时显示；服务端检测到停顿后定稿整句，定稿句照常进入逐句翻译。停顿时长用转写设置中的「停顿定稿」调整（对应服务端 `max_sentence_silence`），「语言」设置作为识别语种提示。实时音频流会发送给该服务，按音频时长计费（模型页标价 ¥0.00033/秒）。密钥只在原生客户端使用，不交给本地推理后端或写入配置文件。早期版本保存的其他地址或模型（如千问实时语音 `…/api-ws/v1/realtime`）会自动改为上述固定值，并沿用已保存的密钥。阿里云百炼的密钥不能用于此接口。
 
 协议依据：[模型页面](https://www.qianwenai.com/models/qwen-audio-3.0-asr-flash-streaming)、[WebSocket 接入指南](https://help.aliyun.com/zh/model-studio/fun-asr-realtime-websocket-api)、[客户端事件](https://help.aliyun.com/zh/model-studio/fun-asr-client-events)、[服务端事件](https://help.aliyun.com/zh/model-studio/fun-asr-server-events)。
 
@@ -174,7 +174,7 @@ Targets are Simplified Chinese, Traditional Chinese, English, Japanese, Korean, 
 - 只有打包的推理程序通过双向各至少 10 分钟的真机实时验证、底噪、CLI 对照、上下文切换和尾句恢复验证时，本地开关才可用；否则设置页显示不可用原因。
 - 麦克风、系统声音和音频文件共用现有采集与双语字幕界面。文字边生成边显示，并按句合并成一行。停止后处理尾句；关闭开关、卸载或退出应用会释放本地推理进程。异常时保留收到的文字并提示未完成内容，不自动转到云端。
 - 「播放译音」默认关闭。开启后由已安装的 macOS 系统语音朗读已确认的译文，积压时自动加快语速，支持音量、播放时机及逐段重播；不提供音色克隆，不另行加载 TTS 模型。声音问题不影响字幕。本地模式的语言和译音设置修改后立即保存。
-- 本地推理、字幕和系统译音不访问云端，也不保存录音；定稿文字按下文[隐私](#privacy--隐私)说明保存在本机。首次下载权重需要联网。
+- 本地推理、字幕和系统译音均离线运行。首次下载权重需要联网。原始音频和定稿文字遵循下方的[会话保存设置](#privacy--隐私)。
 
 构建步骤、固定版本、验证门槛及已知限制见 [Hy-SimulMT 开发与验证说明](docs/HY-SIMULMT.md)。硬件是否能持续实时运行，以该机器的实测报告为准。
 
@@ -186,14 +186,15 @@ Targets are Simplified Chinese, Traditional Chinese, English, Japanese, Korean, 
 | API transcription / API 识别 | Sends speech segments; OpenAI mode also sends provisional previews / 将语音片段发送给所选服务；OpenAI 模式也发送临时预览 |
 | Model download / 模型下载 | Downloads selected model weights / 下载所选模型权重 |
 | API live translation / API 实时翻译 | Sends finalized text only—not audio or preview text / 仅发送定稿文本，不发送音频或预览文字 |
-| Cloud LiveTranslate / 云端 LiveTranslate | Sends the selected audio stream for cloud transcription and translation; does not save recordings / 将所选音频流发送至云端转写翻译，不保存录音 |
-| Local Hy-SimulMT / 本地 Hy-SimulMT | Local helper and system speech synthesis; no upload or recording persistence / 本地辅助进程与系统语音合成，不上传或保存录音 |
+| Cloud LiveTranslate / 云端 LiveTranslate | Streams live input to the selected service / 实时将所选音源发送给指定的云端转译服务 |
+| Local Hy-SimulMT / 本地 Hy-SimulMT | Translates and synthesizes speech on this Mac / 在本机完成翻译和语音合成 |
 | AI prompt / AI 提问 | Sends the text in the prompt panel and the requested task / 发送提问面板中的文字及任务 |
-| Session history / 会话记录 | Finalized source text and translations are saved per session on this Mac in `~/Library/Application Support/LocalRecorder/sessions/` (on by default; turn off in Settings → 会话记录); never uploaded / 定稿的原文和译文按会话保存在本机上述目录（默认开启，可在设置 → 会话记录关闭），不会上传 |
+| Session history / 会话记录 | Final text and translations are stored locally by default / 定稿原文和译文默认保存在本机 `~/Library/Application Support/LocalRecorder/sessions/` |
+| Original audio / 原始音频 | Saved by default under `sessions/audio/<id>/seg-<index>.m4a` in private app storage. Excluded from backups and error logs. The app never uploads these files. / 默认保存在应用私有目录，目录权限为 `0700`，文件为 `0600`。录音文件不上传、不进错误日志、不参与备份。 |
 | Credentials / 凭据 | API keys are stored on this Mac in `~/Library/Application Support/LocalRecorder/APIKeys/keys.json` (folder `0700`, file `0600`, readable only by your user account); they are sent only to the service they belong to, never logged or uploaded elsewhere. Keys saved in the login Keychain by earlier versions move there the first time each is needed (macOS may ask once; if you deny, enter the key again). LiveTranslate configuration lives in app preferences; other profile metadata lives in `~/Library/Application Support/LocalRecorder/` / 密钥保存在本机 `~/Library/Application Support/LocalRecorder/APIKeys/keys.json`（目录 `0700`、文件 `0600`，仅当前用户可读），只发送给对应服务，不写日志、不另行上传。旧版本存入登录钥匙串的密钥会在首次使用时迁移到该文件（macOS 可能询问一次；拒绝后重新填写即可）。LiveTranslate 配置保存在应用偏好设置，其他配置元数据位于上述目录 |
 
-The app never saves recordings, translated speech, or text that is still being recognized. Finalized transcripts and translations are kept on this Mac per session unless you turn off **保存会话记录**; with it off nothing is written, and earlier sessions can still be read, exported, or deleted. Sessions are never uploaded. System-audio capture uses macOS screen-and-system-audio permission but does not save screen images.
-应用从不保存录音、译音或识别中的文字。定稿的原文和译文默认按会话保存在本机；关闭「保存会话记录」后不再写盘，已有会话仍可查看、导出和删除。会话内容从不上传。系统声音采集需要 macOS 的屏幕与系统音频录制权限，但不会保存屏幕画面。
+In **Settings → 会话记录**, turn off **录制原始音频** to save only finalized text, or turn off **保存会话记录** to stop saving both. Recording uses about 21 MB per hour (16 kHz mono AAC-LC at 48 kbps). You can clear audio while keeping text. Deleting a session removes its recordings. Translated speech and interim text stay in memory. System audio capture saves no screen images.
+在**设置 → 会话记录**关闭**录制原始音频**即可只保存定稿文字。关闭**保存会话记录**后，新的文字和录音都不写盘，已有会话仍可查看、导出或删除。录音采用 16 kHz 单声道 AAC-LC、48 kbps，每小时约 21 MB。可以单独清理录音并保留文字，删除会话也会一并删除录音。译音和未定稿文字仅留在内存，系统声音采集不会保存屏幕画面。
 
 ## Development / 开发与测试
 
