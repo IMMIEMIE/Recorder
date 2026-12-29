@@ -339,6 +339,34 @@ class DialogueTurnsTest {
     }
 
     @Test
+    fun thirdLanguageAndThresholdBoundaries() {
+        fun check(a: String, b: String, source: String, distribution: Map<String, Double>,
+                  transA: String, transB: String, speaker: String, language: String?) {
+            val turns = DialogueTranscript(a, b, { _, _, _, done -> done(distribution) }, { 0L }, {})
+            turns.observe(0, SubtitleRow("a", source, true, transA, true))
+            turns.observe(1, SubtitleRow("b", source, true, transB, true))
+            val row = turns.rows().single()
+            assertEquals(source, speaker, row.speaker)
+            assertEquals(source, language, row.sourceLanguage)
+            assertEquals(transA, row.translationA)
+            assertEquals(transB, row.translationB)
+            assertEquals(source, false, turns.shouldPlay(0, "a", true))
+            assertEquals(source, speaker == "A", turns.shouldPlay(1, "b", true))
+        }
+        check("zh", "en", "Hola", mapOf("es" to 0.45, "en" to 0.10), "你好", "", "unknown", null)
+        check("zh", "en", "Hola", mapOf("es" to 0.45, "en" to 0.10), "你好", "Hola", "unknown", null)
+        check("zh", "ja", "Hello", emptyMap(), "", "こんにちは", "unknown", null)
+        check("ja", "en", "今天天气很好", mapOf("zh" to 0.99), "今日はいい天気です", "", "unknown", "zh")
+        check("zh", "en", "東京", mapOf("ja" to 0.99), "东京", "Tokyo", "unknown", "ja")
+        check("en", "fr", "C++", emptyMap(), "C", "langage", "unknown", null)
+        assertEquals("c++", DialogueTurns.normalizeForCompare(" C++！ "))
+        check("zh", "ja", "开会", mapOf("zh" to 0.42, "ja" to 0.34), "", "", "A", "zh")
+        check("zh", "ja", "开会", mapOf("zh" to 0.42f.toDouble(), "ja" to 0.34f.toDouble()), "", "", "A", "zh")
+        check("en", "zh", "Hello world.", mapOf("zh" to 0.308), "", "", "A", "en")
+        check("en", "zh", "Hello world.", mapOf("fr" to 0.308), "", "", "unknown", null)
+    }
+
+    @Test
     fun unknownPrimaryTranslationFallsBackToBWhenAIsBlankAndNullWhenBothBlank() {
         val onlyB = alignPair("42", "", "forty-two", emptyMap(), "zh", "en")
         assertEquals("unknown", onlyB.speaker)

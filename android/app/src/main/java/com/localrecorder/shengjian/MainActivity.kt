@@ -245,19 +245,26 @@ private fun MainScreen(controller: SessionController, ui: UiState, onSettings: (
     }
     val saveTxt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.TXT.mimeType), onDocument)
     val saveMarkdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.MARKDOWN.mimeType), onDocument)
-    var pendingAudioExport by remember { mutableStateOf<SessionRecord?>(null) }
+    // Persist only the session ID across picker-driven Activity recreation, never the transcript.
+    var pendingAudioExport by rememberSaveable { mutableStateOf<String?>(null) }
     val saveAudio = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(SessionRecord.AUDIO_MIME_MP4)) { uri ->
-        val record = pendingAudioExport
+        val id = pendingAudioExport
         pendingAudioExport = null
-        if (uri != null && record != null) {
-            controller.exportAudioToUri(record, uri) { ok ->
-                Toast.makeText(context, if (ok) R.string.saved else R.string.audio_export_failed, Toast.LENGTH_SHORT).show()
+        if (uri != null && id != null) {
+            controller.exportRecord(id) { record ->
+                if (record == null || !controller.hasExportableAudio(record)) {
+                    Toast.makeText(context, R.string.audio_export_failed, Toast.LENGTH_SHORT).show()
+                } else {
+                    controller.exportAudioToUri(record, uri) { ok ->
+                        Toast.makeText(context, if (ok) R.string.saved else R.string.audio_export_failed, Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
     }
     val zone = remember { ZoneId.systemDefault() }
     fun launchSaveAudio(record: SessionRecord) {
-        pendingAudioExport = record
+        pendingAudioExport = record.id
         try {
             saveAudio.launch(SessionExport.audioFileName(record, zone))
         } catch (_: Exception) {
@@ -717,7 +724,7 @@ private fun TranscriptScreen(
     val rows: List<SubtitleRow> = when {
         ui.viewingRecording -> ui.recordingPrefix + session.rows
         selectedId == null -> emptyList()
-        else -> remember(ui.viewed) { ui.viewed?.subtitleRows(zone).orEmpty() }
+        else -> remember(ui.viewed, ui.recentDialogue) { ui.viewed?.subtitleRows(zone, ui.recentDialogue).orEmpty() }
     }
     val emptyText = when {
         ui.viewingRecording || (selectedId == null && !active) -> when (ui.effectiveAudioMode) {

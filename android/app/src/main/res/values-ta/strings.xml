@@ -402,4 +402,5 @@
     <string name="copy_row_all">அனைத்தையும் நகலெடு</string>
     <string name="copy_row_source">மூல உரையை நகலெடு</string>
     <string name="copy_row_translation">மொழிபெயர்ப்பை நகலெடு</string>
+    <string name="session_delete_failed">சில உருப்படிகளை நீக்க முடியவில்லை. மீண்டும் முயலவும்.</string>
 </resources>

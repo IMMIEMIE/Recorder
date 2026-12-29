@@ -402,4 +402,5 @@
     <string name="copy_row_all">Tout copier</string>
     <string name="copy_row_source">Copier l’original</string>
     <string name="copy_row_translation">Copier la traduction</string>
+    <string name="session_delete_failed">Certains éléments n’ont pas pu être supprimés. Réessayez.</string>
 </resources>

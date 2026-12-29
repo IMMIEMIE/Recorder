@@ -251,4 +251,46 @@ class SessionStoreTest {
         assertTrue(loadedC.hasContent)
         assertEquals("11-23 14:05 新会话", loadedC.title)
     }
+
+    @Test
+    fun failedAudioDeletionKeepsTheSessionAndIsRetryable() {
+        for (all in listOf(false, true)) {
+            val store = SessionStore(folder.newFolder("delete-$all"))
+            val rec = record(a, 1234)
+            store.save(rec)
+            val audio = store.segmentAudioFile(a, 0)
+            audio.parentFile!!.mkdirs()
+            audio.writeBytes(byteArrayOf(1))
+            store.beforeDelete = { if (it == audio) throw IOException("busy") }
+            fun remove() { if (all) store.deleteAll() else store.delete(a) }
+            assertTrue(runCatching { remove() }.isFailure)
+            assertEquals(rec, store.load(a))
+            assertTrue(audio.isFile)
+            store.beforeDelete = { file ->
+                if (file.extension == "json") assertFalse(audio.exists())
+            }
+            remove()
+            assertNull(store.load(a))
+            assertFalse(audio.exists())
+        }
+    }
+
+    @Test
+    fun clearingAudioRetriesMetadataEvenWhenNoBytesRemain() {
+        val store = SessionStore(folder.newFolder("retry-clear"))
+        val audio = store.segmentAudioFile(a, 0)
+        audio.parentFile!!.mkdirs()
+        audio.writeBytes(ByteArray(100))
+        val original = record(a, 1234)
+        val segment = original.segments.single().copy(
+            audioFile = "audio/$a/seg-0.m4a", audioDurationMs = 500, audioMime = "audio/mp4")
+        store.save(original.copy(segments = listOf(segment)))
+        store.beforeCommit = { throw IOException("busy") }
+        assertTrue(runCatching { store.clearAllAudio() }.isFailure)
+        assertEquals(0L, store.totalAudioBytes())
+        assertTrue(store.list().single().summary.hasAudio)
+        store.beforeCommit = null
+        store.clearAllAudio()
+        assertEquals(original, store.load(a))
+    }
 }

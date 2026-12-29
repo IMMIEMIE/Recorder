@@ -15,8 +15,9 @@ sealed interface LiveSessionEvent {
     /**
      * Null samples on a non-final packet indicate a malformed audio payload; [incomplete] on a final
      * packet indicates truncated framing at turn end (e.g. leftover bytes in a Float32 PCM stream).
-     * Subtitles can continue in both cases.
+     * [discarded] drops pending sound when a provider interrupts before finalizing the turn.
+     * Subtitles can continue in all cases.
      */
     data class Audio(val item: String?, val samples: ByteArray?, val final: Boolean,
-                     override val eventID: String?, val incomplete: Boolean = false) : LiveSessionEvent
+                     override val eventID: String?, val incomplete: Boolean = false, val discarded: Boolean = false) : LiveSessionEvent
 }

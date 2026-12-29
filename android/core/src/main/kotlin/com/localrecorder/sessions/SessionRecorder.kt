@@ -123,6 +123,26 @@ class SessionRecorder(
         }
     }
 
+    /** In-memory overlay for the just-ended dialogue. Use absolute row indices so repeated
+     * phrases, late inserts and continuation markers never attach the wrong translation. */
+    fun finalizedDialogueRows(): Map<Int, SubtitleRow> = buildMap {
+        this@SessionRecorder.keys.forEachIndexed { index, key ->
+            val live = seen[key]?.row ?: return@forEachIndexed
+            if (live.speaker != "unknown" || !live.sourceDone) return@forEachIndexed
+            val stored = rows[index]
+            val absolute = earlier.size + index
+            put(absolute, live.copy(
+                key = "r:$absolute",
+                translation = stored.translation,
+                translationDone = true,
+                translationA = if (live.translationADone) live.translationA else "",
+                translationB = if (live.translationBDone) live.translationB else "",
+                translationADone = true,
+                translationBDone = true,
+            ))
+        }
+    }
+
     /** Arrival time already tracked for subtitle offsets, including an unfinished row. */
     fun firstSeenAtMs(key: String): Long? = seen[key]?.atMs
 

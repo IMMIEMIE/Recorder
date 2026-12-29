@@ -402,4 +402,5 @@
     <string name="copy_row_all">复制原文与译文</string>
     <string name="copy_row_source">仅复制原文</string>
     <string name="copy_row_translation">仅复制译文</string>
+    <string name="session_delete_failed">部分内容未能删除，请重试。</string>
 </resources>

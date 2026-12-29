@@ -21,6 +21,7 @@ import java.util.concurrent.Executors
 class SessionLibrary(
     directory: File,
     private val main: Handler,
+    private val audioExportDir: File,
     private val activeRecordingId: () -> String? = { null },
     private val onError: (LiveMessage) -> Unit,
 ) {
@@ -131,25 +132,51 @@ class SessionLibrary(
         }
     }
 
-    fun delete(id: String) {
+    fun delete(id: String, done: (Boolean) -> Unit) {
+        require(SessionRecord.isValidId(id))
         if (!listed) deletedEarly += id
-        memory.remove(id)
-        disk.remove(id)
+        val temporary = memory.remove(id)
+        val previous = disk.remove(id)
         io.execute {
-            store.delete(id)
+            val result = runCatching {
+                SessionAudioMerger.clearExportCache(File(audioExportDir, id))
+                store.delete(id)
+            }
             val bytes = store.totalAudioBytes()
-            main.post { onAudioStorageChanged(bytes) }
+            main.post {
+                if (result.isFailure) {
+                    if (temporary != null) memory[id] = temporary
+                    if (previous != null) disk[id] = previous
+                    onChange()
+                }
+                onAudioStorageChanged(bytes)
+                done(result.isSuccess)
+            }
         }
         onChange()
     }
 
-    fun deleteAll() {
+    fun deleteAll(done: (Boolean) -> Unit) {
         if (!listed) clearedEarly = true
+        val temporary = memory.toMap()
         memory.clear()
         disk.clear()
         io.execute {
-            store.deleteAll()
-            main.post { onAudioStorageChanged(0L) }
+            val result = runCatching {
+                SessionAudioMerger.clearExportCache(audioExportDir)
+                store.deleteAll()
+            }
+            val remaining = if (result.isFailure) store.list().map { it.summary } else emptyList()
+            val bytes = store.totalAudioBytes()
+            main.post {
+                if (result.isFailure) {
+                    memory.putAll(temporary)
+                    for (summary in remaining) disk[summary.id] = summary
+                    onChange()
+                }
+                onAudioStorageChanged(bytes)
+                done(result.isSuccess)
+            }
         }
         onChange()
     }
@@ -160,17 +187,19 @@ class SessionLibrary(
      */
     fun clearAllAudio(zone: ZoneId, done: (removedIds: List<String>, remainingBytes: Long, success: Boolean) -> Unit) {
         io.execute {
-            val result = runCatching { store.clearAllAudio(zone) }
-            val removed = result.getOrDefault(emptyList())
+            val result = runCatching {
+                SessionAudioMerger.clearExportCache(audioExportDir)
+                store.clearAllAudio(zone)
+            }
             val refreshed = store.list().map { it.summary }
             val bytes = store.totalAudioBytes()
             main.post {
-                val removedSet = removed.toHashSet()
+                val removedSet = disk.keys - refreshed.map { it.id }.toSet()
                 disk.clear()
                 for (summary in refreshed) disk[summary.id] = summary
                 val memoryRemoved = ArrayList<String>()
                 val iterator = memory.entries.iterator()
-                while (iterator.hasNext()) {
+                while (result.isSuccess && iterator.hasNext()) {
                     val entry = iterator.next()
                     val stripped = entry.value.copy(segments = entry.value.segments.map { it.withoutAudio() })
                     if (!stripped.hasContent) {
@@ -180,7 +209,7 @@ class SessionLibrary(
                         entry.setValue(stripped.retitled(zone))
                     }
                 }
-                val allRemoved = (removedSet + memoryRemoved).toList()
+                val allRemoved = ((removedSet + memoryRemoved) - memory.keys).toList()
                 onAudioStorageChanged(bytes)
                 onChange()
                 done(allRemoved, bytes, result.isSuccess && bytes == 0L)
@@ -193,7 +222,7 @@ class SessionLibrary(
 }
 
 /** Rows of a saved session for the subtitle list: breaks and "continue recording" become marker rows. */
-fun SessionRecord.subtitleRows(zone: ZoneId): List<SubtitleRow> {
+fun SessionRecord.subtitleRows(zone: ZoneId, dialogue: Map<Int, SubtitleRow> = emptyMap()): List<SubtitleRow> {
     val out = ArrayList<SubtitleRow>(rows.size + segments.size)
     var previous: Int? = null
     rows.forEachIndexed { index, row ->
@@ -210,7 +239,7 @@ fun SessionRecord.subtitleRows(zone: ZoneId): List<SubtitleRow> {
         when {
             row.isBreak -> out += marker("b:$index", SessionExport.BREAK_MARKER, LiveMessage.BreakMarker)
             row.source.isNotBlank() || row.translation.isNotBlank() -> {
-                out += SubtitleRow("r:$index", row.source.trim(), true, row.translation.trim(), true,
+                out += dialogue[index] ?: SubtitleRow("r:$index", row.source.trim(), true, row.translation.trim(), true,
                     speaker = row.speaker, sourceLanguage = row.sourceLanguage, targetLanguage = row.targetLanguage)
             }
         }

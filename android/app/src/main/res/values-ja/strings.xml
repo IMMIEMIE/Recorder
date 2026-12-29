@@ -402,4 +402,5 @@
     <string name="copy_row_all">すべてコピー</string>
     <string name="copy_row_source">原文をコピー</string>
     <string name="copy_row_translation">翻訳をコピー</string>
+    <string name="session_delete_failed">一部の項目を削除できませんでした。もう一度お試しください。</string>
 </resources>

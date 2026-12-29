@@ -1,6 +1,10 @@
 package com.localrecorder.live
 
+import java.text.Normalizer
 import kotlin.math.abs
+
+// TextClassifier reports Float probabilities. Preserve exact boundary cases after promotion.
+private const val SCORE_EPSILON = 1e-7
 
 /** A finalized utterance from one lane. startMs is on the shared capture timeline, including after reconnect. */
 data class DialogueUtterance(
@@ -55,14 +59,14 @@ data class ScriptProfile(
     val isHanMatrix: Boolean
         get() = han > 0 && kana == 0 && hangul == 0 && cyrillic == 0 && other == 0 && (
             latinWords == 0 ||
-                (han >= 2 && han.toDouble() / (han + latinWords) >= 0.55) ||
-                (han >= 3 && han.toDouble() / (han + latinWords) >= 0.50)
+                (han >= 2 && han.toDouble() / (han + latinWords) + 1e-9 >= 0.55) ||
+                (han >= 3 && han.toDouble() / (han + latinWords) + 1e-9 >= 0.50)
             )
 
     val isLatinMatrix: Boolean
         get() = latin > 0 && cyrillic == 0 && other == 0 && (
             han + kana + hangul == 0 ||
-                (latinWords >= 3 && latinWords.toDouble() / (latinWords + han + kana + hangul) >= 0.60)
+                (latinWords >= 3 && latinWords.toDouble() / (latinWords + han + kana + hangul) + 1e-9 >= 0.60)
             )
 }
 
@@ -126,7 +130,7 @@ object DialogueTurns {
         var latinWords = 0
         var other = 0
         var inLatinWord = false
-        val iterator = text.codePoints().iterator()
+        val iterator = Normalizer.normalize(text, Normalizer.Form.NFC).codePoints().iterator()
         while (iterator.hasNext()) {
             val cp = iterator.nextInt()
             if (!Character.isLetter(cp)) {
@@ -161,7 +165,7 @@ object DialogueTurns {
     fun nonLatinSlice(text: String): String {
         val sb = StringBuilder(text.length)
         var lastSpace = true
-        val iterator = text.codePoints().iterator()
+        val iterator = Normalizer.normalize(text, Normalizer.Form.NFC).codePoints().iterator()
         while (iterator.hasNext()) {
             val cp = iterator.nextInt()
             if (Character.isLetter(cp) && Character.UnicodeScript.of(cp) == Character.UnicodeScript.LATIN) {
@@ -197,7 +201,7 @@ object DialogueTurns {
             if (slice.isNotEmpty()) {
                 val sliceDist = normalizeHypotheses(detect(slice))
                 val bestSlice = sliceDist.values.maxOrNull() ?: 0.0
-                if (bestSlice >= 0.60) return sliceDist
+                if (bestSlice + SCORE_EPSILON >= 0.60) return sliceDist
             }
         }
         return full
@@ -251,8 +255,8 @@ object DialogueTurns {
         val src0: String?,
         val src1: String?,
         val primarySource: String?,
-        val profile0: ScriptProfile?,
-        val profile1: ScriptProfile?,
+        val pureHan: Boolean,
+        val pairScript: Boolean,
         val dist0: Map<String, Double>,
         val dist1: Map<String, Double>,
         val fusedDist: Map<String, Double>,
@@ -319,7 +323,7 @@ object DialogueTurns {
         if (dist0.isNotEmpty() && dist1.isNotEmpty()) {
             val top0 = dist0.entries.maxWithOrNull(entryOrder)
             val top1 = dist1.entries.maxWithOrNull(entryOrder)
-            if (top0 != null && top1 != null && top0.value >= 0.70 && top1.value >= 0.70) {
+            if (top0 != null && top1 != null && top0.value + SCORE_EPSILON >= 0.70 && top1.value + SCORE_EPSILON >= 0.70) {
                 hardConflict = (top0.key == langA && top1.key == langB) || (top0.key == langB && top1.key == langA)
             }
         }
@@ -330,8 +334,9 @@ object DialogueTurns {
             src0 = src0,
             src1 = src1,
             primarySource = src0 ?: src1,
-            profile0 = profile0,
-            profile1 = profile1,
+            pureHan = combined?.isHanMatrix == true && combined.latinWords == 0,
+            pairScript = exclusiveMatrix || (!scriptConflict && combined?.isLatinMatrix == true &&
+                (langA in LATIN_LANGUAGES || langB in LATIN_LANGUAGES)),
             dist0 = dist0,
             dist1 = dist1,
             fusedDist = fusedDist,
@@ -363,9 +368,12 @@ object DialogueTurns {
         if (a.hardConflict) return TurnDecision("unknown", null)
 
         // D1: Clear third-language protection (hand off to #86 dual-sided display, never TTS).
-        if (a.topOtherLang != null && !a.hasPairExclusiveMatrix) {
-            val strongThird = a.topOtherScore >= 0.75 && a.pairSum < 0.25
-            val clearThird = a.topOtherScore >= 0.60 && a.pairSum < 0.15 && a.scriptVote == null
+        // Han alone is shared by Chinese and Japanese. Do not reassign a confident
+        // out-of-pair Han language to the other one solely because it is in the pair.
+        val otherHan = a.pureHan && (a.topOtherLang == "zh" || a.topOtherLang == "ja")
+        if (a.topOtherLang != null && (!a.hasPairExclusiveMatrix || otherHan)) {
+            val strongThird = a.topOtherScore + SCORE_EPSILON >= 0.75 && a.pairSum + SCORE_EPSILON < 0.25
+            val clearThird = a.topOtherScore + SCORE_EPSILON >= 0.60 && a.pairSum + SCORE_EPSILON < 0.15 && a.scriptVote == null
             if (strongThird || clearThird) return TurnDecision("unknown", a.topOtherLang)
         }
 
@@ -375,29 +383,33 @@ object DialogueTurns {
         }
 
         // D2b: Strong single-language win.
-        if (a.scoreA >= 0.60 && a.scoreA - a.scoreB >= 0.15 && a.scoreA >= a.topOtherScore) {
+        if (a.scoreA + SCORE_EPSILON >= 0.60 && a.scoreA - a.scoreB + SCORE_EPSILON >= 0.15 && a.scoreA + SCORE_EPSILON >= a.topOtherScore) {
             return TurnDecision("A", a.langA)
         }
-        if (a.scoreB >= 0.60 && a.scoreB - a.scoreA >= 0.15 && a.scoreB >= a.topOtherScore) {
+        if (a.scoreB + SCORE_EPSILON >= 0.60 && a.scoreB - a.scoreA + SCORE_EPSILON >= 0.15 && a.scoreB + SCORE_EPSILON >= a.topOtherScore) {
             return TurnDecision("B", a.langB)
         }
 
         // D3a: Relative advantage within pair & cross-script interference resistance.
-        if (a.topOtherScore < 0.75) {
+        if (a.topOtherScore + SCORE_EPSILON < 0.75) {
             val aLeads = a.scoreA >= a.scoreB
             val hiCode = if (aLeads) a.langA else a.langB
             val hiSpeaker = if (aLeads) "A" else "B"
             val hiScore = if (aLeads) a.scoreA else a.scoreB
             val loScore = if (aLeads) a.scoreB else a.scoreA
-            if (hiScore >= 0.40 && hiScore - loScore >= 0.20 && hiScore >= loScore * 2.0 && hiScore >= a.topOtherScore) {
+            if (hiScore + SCORE_EPSILON >= 0.40 &&
+                hiScore - loScore + SCORE_EPSILON >= 0.20 &&
+                hiScore + SCORE_EPSILON >= loScore * 2.0 && hiScore + SCORE_EPSILON >= a.topOtherScore) {
                 return TurnDecision(hiSpeaker, hiCode)
             }
-            if (a.hasPairExclusiveMatrix && hiScore >= 0.20 && hiScore - loScore >= 0.15 && hiScore >= loScore * 2.0) {
+            if (a.hasPairExclusiveMatrix && hiScore + SCORE_EPSILON >= 0.20 &&
+                hiScore - loScore + SCORE_EPSILON >= 0.15 &&
+                hiScore + SCORE_EPSILON >= loScore * 2.0) {
                 return TurnDecision(hiSpeaker, hiCode)
             }
-            if (a.pairSum >= 0.65) {
+            if (a.pairSum + SCORE_EPSILON >= 0.65) {
                 if (a.scriptVote != null) return TurnDecision(speakerFor(a.scriptVote), a.scriptVote)
-                if (hiScore - loScore >= 0.08) return TurnDecision(hiSpeaker, hiCode)
+                if (hiScore - loScore + SCORE_EPSILON >= 0.08) return TurnDecision(hiSpeaker, hiCode)
             }
         }
 
@@ -407,15 +419,13 @@ object DialogueTurns {
             val sample = a.primarySource?.trim().orEmpty()
             val short = sample.isNotEmpty() && sample.codePointCount(0, sample.length) <= SHORT_UTTERANCE_MAX_CODEPOINTS
             val voteScore = a.fusedDist[a.scriptVote] ?: 0.0
-            if (short && (a.topLang == a.scriptVote || voteScore >= a.topOtherScore)) {
+            if (short && (a.topLang == a.scriptVote || voteScore + SCORE_EPSILON >= a.topOtherScore)) {
                 return TurnDecision(speakerFor(a.scriptVote), a.scriptVote)
             }
         }
 
         // D4: Translation-difference tie-breaker (T1 empty-echo & T2 echo-vs-rewrite).
-        val hasLetters = (a.profile0?.totalLetters ?: 0) > 0 || (a.profile1?.totalLetters ?: 0) > 0
-        if (hasLetters &&
-            (a.topOtherScore < 0.60 || a.hasPairExclusiveMatrix) &&
+        if (canBreakTie(a) &&
             lane0 != null && lane1 != null &&
             lane0.sourceDone && lane1.sourceDone &&
             lane0.translationDone && lane1.translationDone
@@ -425,7 +435,7 @@ object DialogueTurns {
         }
 
         // D5: Safe fallback.
-        val fallbackLang = if (a.topOtherLang != null && a.topOtherScore >= 0.60) a.topOtherLang else null
+        val fallbackLang = if (a.topOtherLang != null && a.topOtherScore + SCORE_EPSILON >= 0.60) a.topOtherLang else null
         return TurnDecision("unknown", fallbackLang)
     }
 
@@ -440,11 +450,14 @@ object DialogueTurns {
         if (!lane0.sourceDone || !lane1.sourceDone) return false
         if (lane0.translationDone && lane1.translationDone) return false
         val a = analyzeTurn(lane0, lane1, languageA, languageB)
-        if (a.hardConflict) return false
-        val hasLetters = (a.profile0?.totalLetters ?: 0) > 0 || (a.profile1?.totalLetters ?: 0) > 0
-        if (!hasLetters) return false
-        return a.topOtherScore < 0.60 || a.hasPairExclusiveMatrix
+        return !a.hardConflict && canBreakTie(a)
     }
+
+    // An echo or an empty lane can only break a tie within the pair. A stronger
+    // third-language signal or an unrelated script keeps both audio lanes silent.
+    private fun canBreakTie(a: TurnAnalysis): Boolean =
+        a.pairScript && a.topOtherScore <= maxOf(a.scoreA, a.scoreB) + SCORE_EPSILON &&
+            (a.topOtherScore + SCORE_EPSILON < 0.60 || a.hasPairExclusiveMatrix)
 
     private fun translationTieBreaker(a: TurnAnalysis, lane0: LaneInput, lane1: LaneInput): TurnDecision? {
         val src0 = a.src0 ?: a.src1.orEmpty()
@@ -457,14 +470,14 @@ object DialogueTurns {
         // T1: One side empty (e.g., Gemini echoTargetLanguage: false) and the other side translated.
         if (normTrans0.isEmpty() && normTrans1.isNotEmpty()) {
             val echoed = normTrans1 == normSrc1 || (normSrc0.isNotEmpty() && normTrans1 == normSrc0)
-            if (!echoed && isSubstantiallyTranslated(lane1.translation, normTrans1, src1, normSrc1, a.langB) && a.scoreB < 0.60) {
+            if (!echoed && isSubstantiallyTranslated(lane1.translation, normTrans1, src1, normSrc1, a.langB) && a.scoreB + SCORE_EPSILON < 0.60) {
                 return TurnDecision("A", a.langA)
             }
             return null
         }
         if (normTrans1.isEmpty() && normTrans0.isNotEmpty()) {
             val echoed = normTrans0 == normSrc0 || (normSrc1.isNotEmpty() && normTrans0 == normSrc1)
-            if (!echoed && isSubstantiallyTranslated(lane0.translation, normTrans0, src0, normSrc0, a.langA) && a.scoreA < 0.60) {
+            if (!echoed && isSubstantiallyTranslated(lane0.translation, normTrans0, src0, normSrc0, a.langA) && a.scoreA + SCORE_EPSILON < 0.60) {
                 return TurnDecision("B", a.langB)
             }
             return null
@@ -476,10 +489,10 @@ object DialogueTurns {
             val lane1Echo = normTrans1 == normSrc1 || (normSrc0.isNotEmpty() && normTrans1 == normSrc0)
             val lane0Translated = !lane0Echo && isSubstantiallyTranslated(lane0.translation, normTrans0, src0, normSrc0, a.langA)
             val lane1Translated = !lane1Echo && isSubstantiallyTranslated(lane1.translation, normTrans1, src1, normSrc1, a.langB)
-            if (lane0Echo && lane1Translated && !lane1Echo && a.scoreB < 0.60) {
+            if (lane0Echo && lane1Translated && !lane1Echo && a.scoreB + SCORE_EPSILON < 0.60) {
                 return TurnDecision("A", a.langA)
             }
-            if (lane1Echo && lane0Translated && !lane0Echo && a.scoreA < 0.60) {
+            if (lane1Echo && lane0Translated && !lane0Echo && a.scoreA + SCORE_EPSILON < 0.60) {
                 return TurnDecision("B", a.langB)
             }
         }
@@ -488,10 +501,18 @@ object DialogueTurns {
 
     internal fun normalizeForCompare(text: String): String {
         val sb = StringBuilder(text.length)
-        val it = text.lowercase().codePoints().iterator()
+        val it = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFC).codePoints().iterator()
         while (it.hasNext()) {
             val cp = it.nextInt()
-            if (Character.isLetterOrDigit(cp)) sb.appendCodePoint(cp)
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp) || cp == 0x85) continue
+            // Match Foundation punctuationCharacters. Operators in names such as C++ are semantic.
+            when (Character.getType(cp)) {
+                Character.CONNECTOR_PUNCTUATION.toInt(), Character.DASH_PUNCTUATION.toInt(),
+                Character.START_PUNCTUATION.toInt(), Character.END_PUNCTUATION.toInt(),
+                Character.INITIAL_QUOTE_PUNCTUATION.toInt(), Character.FINAL_QUOTE_PUNCTUATION.toInt(),
+                Character.OTHER_PUNCTUATION.toInt() -> continue
+            }
+            sb.appendCodePoint(cp)
         }
         return sb.toString()
     }

@@ -103,6 +103,7 @@ object SessionAudioMerger {
 
     fun clearExportCache(shareDir: File) {
         cleanCache(shareDir, Long.MAX_VALUE)
+        if (!Files.notExists(shareDir.toPath())) throw java.io.IOException("Cannot clear audio export cache")
     }
 
     private fun cleanCache(file: File, cutoff: Long) {

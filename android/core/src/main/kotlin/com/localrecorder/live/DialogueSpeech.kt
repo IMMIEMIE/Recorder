@@ -23,6 +23,11 @@ internal class DialogueSpeechInbox {
     fun audio(event: LiveSessionEvent.Audio) {
         val pcm = decoder.consume(event)
         val id = event.item ?: return
+        if (event.discarded) {
+            items.remove(id)?.let { size -= it.audio.size() }
+            released.add(id)
+            return
+        }
         if (id !in items && items.size >= LiveSession.MAX_ACTIVE_ROWS) evictFirst()
         val item = items.getOrPut(id, ::Item)
         if (pcm != null) {

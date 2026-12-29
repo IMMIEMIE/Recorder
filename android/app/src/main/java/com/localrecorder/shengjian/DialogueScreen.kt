@@ -317,12 +317,12 @@ private fun DialoguePanel(
 ) {
     val colors = MaterialTheme.colorScheme
     val name = LiveTranslateConfig.LANGUAGES.firstOrNull { it.first == language }?.second ?: language
-    val visible = remember(rows, side) {
+    val visible = remember(rows, side, language) {
         rows.filter { row ->
             when (row.speaker) {
                 side -> row.source.isNotBlank()
                 "unknown" -> {
-                    val sideTranslation = if (side == "A") row.translationA else row.translationB
+                    val sideTranslation = row.unknownTranslation(side, language)
                     sideTranslation.isNotBlank() || row.source.isNotBlank()
                 }
                 else -> row.translation.isNotBlank()
@@ -387,10 +387,10 @@ private fun DialoguePanel(
                     val partnerText: String
                     val partnerDone: Boolean
                     if (unknown) {
-                        val sideTranslation = if (side == "A") row.translationA else row.translationB
+                        val sideTranslation = row.unknownTranslation(side, language)
                         val sideDone = if (side == "A") row.translationADone else row.translationBDone
                         partnerText = sideTranslation.ifBlank { row.source }
-                        partnerDone = sideDone || !active
+                        partnerDone = sideDone || !active || (row.translationDone && row.targetLanguage == language)
                     } else {
                         partnerText = row.translation
                         partnerDone = row.translationDone

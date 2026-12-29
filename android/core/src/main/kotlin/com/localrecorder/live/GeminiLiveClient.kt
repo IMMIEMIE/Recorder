@@ -227,7 +227,7 @@ class GeminiLiveClient(
         diagnostic("gemini server closing: code=$code")
         wire = wire.copy(closeCode = code, reason = reason)
         if (finishing && code == 1000) {
-            flushOpenTurnOnCleanClose()
+            discardOpenTurnOnCleanClose()
             end(null)
             return
         }
@@ -247,8 +247,8 @@ class GeminiLiveClient(
         end(classified.error, recoverable = classified.recoverable, kind = classified.kind)
     }
 
-    private fun flushOpenTurnOnCleanClose() {
-        val tail = decoder.finalizeOpenTurn(currentAudioMs())
+    private fun discardOpenTurnOnCleanClose() {
+        val tail = decoder.discardOpenTurn(currentAudioMs())
         if (tail.isNotEmpty()) {
             callbackExecutor.execute {
                 for (ev in tail) listener.onEvent(ev)

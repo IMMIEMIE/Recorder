@@ -69,6 +69,8 @@ data class UiState(
     val recordingId: String? = null,
     /** Earlier segments of the session being recorded, shown above the live rows. */
     val recordingPrefix: List<SubtitleRow> = emptyList(),
+    /** Ephemeral second translation for the selected, just-finished dialogue. */
+    val recentDialogue: Map<Int, SubtitleRow> = emptyMap(),
     val dialogueMode: Boolean = false,
     val dialogueLanguageA: String = "zh",
     val dialogueLanguageB: String = "en",
@@ -143,6 +145,7 @@ class SessionController(private val context: Context) : SessionPlatform {
     private val library = SessionLibrary(
         File(context.filesDir, "sessions"),
         main,
+        audioExportDir = audioExportDir,
         activeRecordingId = { activeRecordingSessionId },
     ) { message -> engine.notice(message) }
     private val recorder = SessionRecorder({ System.currentTimeMillis() }, ::schedule, ZoneId.systemDefault(), object : SessionRecorder.Sink {
@@ -327,7 +330,7 @@ class SessionController(private val context: Context) : SessionPlatform {
         val prefix = base?.takeIf { it.rows.isNotEmpty() }?.let {
             val startedAt = record.segments.last().startedAtMs
             val stamp = SessionText.stamp(startedAt, "yyyy-MM-dd HH:mm", zone)
-            it.subtitleRows(zone) + SubtitleRow(
+            it.subtitleRows(zone, state.recentDialogue) + SubtitleRow(
                 "seg:live", "", true, "", true,
                 SessionExport.continuedMarker(startedAt, zone),
                 markerMessage = LiveMessage.ContinuedMarker(stamp),
@@ -478,7 +481,10 @@ class SessionController(private val context: Context) : SessionPlatform {
         if (id != _ui.value.selectedId || id == _ui.value.recordingId) {
             audioPlayer.clear()
         }
-        _ui.update { it.copy(selectedId = id, viewed = null, viewError = "") }
+        _ui.update { it.copy(
+            selectedId = id, viewed = null, viewError = "",
+            recentDialogue = if (id == it.selectedId) it.recentDialogue else emptyMap(),
+        ) }
         if (id == null || id == _ui.value.recordingId) return
         library.load(id) { record ->
             if (_ui.value.selectedId != id) return@load
@@ -505,27 +511,28 @@ class SessionController(private val context: Context) : SessionPlatform {
     fun delete(id: String) {
         if (id == _ui.value.recordingId || id == pendingAudioFinishId || !SessionRecord.isValidId(id)) return
         if (_ui.value.audioPlayback.sessionId == id) audioPlayer.clear()
-        library.background { SessionAudioMerger.clearExportCache(File(audioExportDir, id)) }
-        library.delete(id)
+        library.delete(id) { success ->
+            if (!success) engine.notice(LiveMessage.Raw(localizedContext().getString(R.string.session_delete_failed)))
+        }
         if (_ui.value.selectedId == id) select(null)
     }
 
-    fun deleteAll() {
+    fun deleteAll(done: (Boolean) -> Unit = {}) {
         if (!_ui.value.playbackAllowed || pendingAudioFinishId != null) return
         _ui.update { it.copy(clearingAudio = true) }
         audioPlayer.clear()
-        library.background { SessionAudioMerger.clearExportCache(audioExportDir) }
-        library.deleteAll()
-        library.background { main.post { _ui.update { it.copy(clearingAudio = false) } } }
+        library.deleteAll { success ->
+            _ui.update { it.copy(clearingAudio = false) }
+            done(success)
+        }
         select(null)
     }
 
     /** Deletes all local raw audio files while preserving text transcripts; empty audio-only sessions are removed. */
-    fun clearAllAudio(done: () -> Unit = {}) {
+    fun clearAllAudio(done: (Boolean) -> Unit = {}) {
         if (!_ui.value.playbackAllowed || pendingAudioFinishId != null) return
         _ui.update { it.copy(clearingAudio = true) }
         audioPlayer.clear()
-        library.background { SessionAudioMerger.clearExportCache(audioExportDir) }
         library.clearAllAudio(zone) { removedIds, remainingBytes, success ->
             _ui.update { it.copy(audioStorageBytes = remainingBytes, clearingAudio = false) }
             val currentSelected = _ui.value.selectedId
@@ -534,8 +541,7 @@ class SessionController(private val context: Context) : SessionPlatform {
             } else if (currentSelected != null && currentSelected != _ui.value.recordingId) {
                 select(currentSelected)
             }
-            if (success) done()
-            else _ui.update { it.copy(settingsMessage = localizedContext().getString(R.string.save_failed)) }
+            done(success)
         }
     }
 
@@ -661,7 +667,7 @@ class SessionController(private val context: Context) : SessionPlatform {
         if (engine.snapshot.state == SessionState.FINISHING || a == b ||
             listOf(a, b).any { code -> LiveTranslateConfig.LANGUAGES.none { it.first == code } }) return
         settings.saveDialogueLanguages(a, b)
-        _ui.update { it.copy(dialogueLanguageA = a, dialogueLanguageB = b) }
+        _ui.update { it.copy(dialogueLanguageA = a, dialogueLanguageB = b, recentDialogue = emptyMap()) }
         configureMode()
     }
 
@@ -840,10 +846,12 @@ class SessionController(private val context: Context) : SessionPlatform {
         // .aac.part left after a failed remux for the next launch.
         recordingSummary = null
         val selected = _ui.value.selectedId == id
+        val dialogue = if (selected && record != null) _ui.value.recentDialogue + recorder.finalizedDialogueRows() else emptyMap()
         _ui.update {
             it.copy(
                 recordingId = null,
                 recordingPrefix = emptyList(),
+                recentDialogue = dialogue,
                 selectedId = if (selected && record == null) null else it.selectedId,
                 viewed = if (selected) record else it.viewed,
             )

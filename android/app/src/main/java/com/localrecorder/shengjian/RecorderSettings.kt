@@ -164,10 +164,10 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
             enabled = !ui.testing && ui.session.state != SessionState.FINISHING,
             onConfig = { change -> if (commitService()) controller.saveSettings(change(controller.ui.value.config), "", controller.ui.value.options) },
             onOptions = { change -> if (commitService()) controller.saveSettings(controller.ui.value.config, "", change(controller.ui.value.options)) },
-            canClear = ui.sessions.isNotEmpty() && ui.playbackAllowed && !ui.finalizingAudio,
+            canClear = (ui.sessions.isNotEmpty() || ui.audioStorageBytes > 0L) && ui.playbackAllowed && !ui.finalizingAudio,
             clear = { confirmClear = true },
             audioStorageBytes = ui.audioStorageBytes,
-            canClearAudio = ui.audioStorageBytes > 0L && ui.playbackAllowed && !ui.finalizingAudio,
+            canClearAudio = (ui.audioStorageBytes > 0L || ui.sessions.any { it.hasAudio }) && ui.playbackAllowed && !ui.finalizingAudio,
             clearAudioOnly = { confirmClearAudio = true },
             recording = recording,
             overlayPermissionGranted = ui.overlayPermissionGranted,
@@ -215,7 +215,12 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
             stringResource(R.string.delete_all_detail),
             stringResource(R.string.delete_all),
             onDismiss = { confirmClear = false },
-            onConfirm = { controller.deleteAll(); confirmClear = false },
+            onConfirm = {
+                confirmClear = false
+                controller.deleteAll { success ->
+                    if (!success) Toast.makeText(context, R.string.session_delete_failed, Toast.LENGTH_LONG).show()
+                }
+            },
         )
     }
     if (confirmClearAudio) {
@@ -226,8 +231,8 @@ internal fun SettingsScreen(controller: SessionController, ui: UiState, onBack: 
             onDismiss = { confirmClearAudio = false },
             onConfirm = {
                 confirmClearAudio = false
-                controller.clearAllAudio {
-                    Toast.makeText(context, R.string.clear_audio_only_done, Toast.LENGTH_SHORT).show()
+                controller.clearAllAudio { success ->
+                    Toast.makeText(context, if (success) R.string.clear_audio_only_done else R.string.session_delete_failed, Toast.LENGTH_LONG).show()
                 }
             },
         )

@@ -163,6 +163,28 @@ class SonioxLiveTests {
     }
 
     @Test
+    fun closingOnlyCommitsExplicitlyFinalTokens() {
+        val decoder = SonioxTokenDecoder()
+        val events = LiveTranslateEvents()
+        decoder.decode(listOf(token("draft", final = false), token("草稿", final = false, translated = true)), 0)
+            .forEach(events::apply)
+        decoder.finishAll(100).forEach(events::apply)
+        val draft = events.rows.values.single()
+        assertEquals(LiveTranslateEvents.Part("draft"), draft.source)
+        assertEquals(LiveTranslateEvents.Part("草稿"), events.translation(draft))
+        assertEquals(0, decoder.completedRows)
+
+        decoder.decode(listOf(token("Confirmed"), token(" draft", final = false),
+            token("已确认", translated = true), token("草稿", final = false, translated = true)), 200)
+            .forEach(events::apply)
+        decoder.finishAll(300).forEach(events::apply)
+        val confirmed = events.rows.values.last()
+        assertEquals(LiveTranslateEvents.Part("Confirmed", done = true), confirmed.source)
+        assertEquals(LiveTranslateEvents.Part("已确认", done = true), events.translation(confirmed))
+        assertEquals(1, decoder.completedRows)
+    }
+
+    @Test
     fun guidePromptIsAStaticTemplateForEveryService() {
         val template = "%1\$s|%2\$s|%3\$s|%4\$s"
         for (profile in LiveServiceProfile.builtInDefaults()) {
@@ -248,7 +270,7 @@ class SonioxLiveTests {
         probe.client.finish()
         probe.waitFor { probe.ended }
         assertEquals(LiveMessage.FinishTimeout.defaultText, probe.error)
-        // The row that was open when the tail timed out keeps its text and is settled.
-        assertTrue(probe.row("soniox-2")?.first?.done == true)
+        // The draft remains visible, but a timeout cannot confirm a token.
+        assertEquals(LiveTranslateEvents.Part("By", done = false), probe.row("soniox-2")?.first)
     }
 }

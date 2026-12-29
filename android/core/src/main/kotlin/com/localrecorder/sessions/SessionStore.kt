@@ -17,6 +17,7 @@ import java.time.ZoneId
 class SessionStore(val directory: File) {
     /** Test hook: runs after the temporary file is written, before it replaces the session file. */
     internal var beforeCommit: ((File) -> Unit)? = null
+    internal var beforeDelete: ((File) -> Unit)? = null
 
     val audioRoot: File get() = File(directory, AUDIO_DIR_NAME)
 
@@ -55,7 +56,7 @@ class SessionStore(val directory: File) {
 
     /** Valid sessions, most recently updated first. */
     fun list(): List<SessionRecord> =
-        sessionFiles().mapNotNull { read(it) }.sortedWith(compareByDescending<SessionRecord> { it.updatedAtMs }.thenBy { it.id })
+        sessionFiles(directory.listFiles().orEmpty()).mapNotNull { read(it) }.sortedWith(compareByDescending<SessionRecord> { it.updatedAtMs }.thenBy { it.id })
 
     fun load(id: String): SessionRecord? = if (SessionRecord.isValidId(id)) read(fileFor(id)) else null
 
@@ -89,16 +90,18 @@ class SessionStore(val directory: File) {
 
     fun delete(id: String): Boolean {
         if (!SessionRecord.isValidId(id)) return false
-        val jsonDeleted = fileFor(id).delete()
-        val audioDeleted = !Files.isSymbolicLink(audioRoot.toPath()) && deleteRecursivelySafe(audioDirectory(id))
-        return jsonDeleted || audioDeleted
+        // Recovery treats unreferenced AAC/M4A as a recording that crashed before its
+        // first JSON commit. Never remove the JSON while any recoverable files remain.
+        if (Files.isSymbolicLink(audioRoot.toPath())) throw IOException("Invalid recording directory")
+        val audioDeleted = deleteRecursivelySafe(audioDirectory(id))
+        return deleteFile(fileFor(id)) || audioDeleted
     }
 
     /** Removes every file in the directory (including unreadable ones) and the entire `audio/` subtree. */
     fun deleteAll() {
-        directory.listFiles()?.forEach {
-            if (it.isFile) it.delete()
-            else if (it.name == AUDIO_DIR_NAME && it.isDirectory) deleteRecursivelySafe(it)
+        deleteRecursivelySafe(audioRoot)
+        for (file in children(directory)) {
+            if (file.isFile || Files.isSymbolicLink(file.toPath())) deleteFile(file)
         }
     }
 
@@ -113,14 +116,15 @@ class SessionStore(val directory: File) {
     fun clearAllAudio(zone: ZoneId = ZoneId.systemDefault()): List<String> {
         deleteRecursivelySafe(audioRoot)
         val removed = ArrayList<String>()
-        for (record in list()) {
+        for (file in sessionFiles(children(directory))) {
+            val record = read(file) ?: continue
             val hadAudioFields = record.segments.any {
                 it.audioFile != null || it.audioDurationMs != null || it.audioMime != null
             }
             if (!hadAudioFields) continue
             val stripped = record.copy(segments = record.segments.map { it.withoutAudio() })
             if (!stripped.hasContent) {
-                fileFor(record.id).delete()
+                deleteFile(file)
                 removed.add(record.id)
             } else {
                 save(stripped.retitled(zone))
@@ -131,9 +135,8 @@ class SessionStore(val directory: File) {
 
     private fun fileFor(id: String) = File(directory, "$id.json")
 
-    private fun sessionFiles(): List<File> = directory.listFiles()
-        ?.filter { it.isFile && it.name.endsWith(".json") && SessionRecord.isValidId(it.name.removeSuffix(".json")) }
-        .orEmpty()
+    private fun sessionFiles(files: Array<out File>): List<File> = files
+        .filter { it.isFile && it.name.endsWith(".json") && SessionRecord.isValidId(it.name.removeSuffix(".json")) }
 
     private fun read(file: File): SessionRecord? {
         val record = try {
@@ -156,13 +159,21 @@ class SessionStore(val directory: File) {
         return sum
     }
 
+    private fun children(folder: File): Array<File> {
+        if (Files.notExists(folder.toPath())) return emptyArray()
+        return folder.listFiles() ?: throw IOException("Cannot list session files")
+    }
+
+    private fun deleteFile(file: File): Boolean {
+        beforeDelete?.invoke(file)
+        return Files.deleteIfExists(file.toPath())
+    }
+
     private fun deleteRecursivelySafe(file: File): Boolean {
-        if (!file.exists()) return false
-        if (Files.isSymbolicLink(file.toPath())) return file.delete()
-        if (file.isDirectory) {
-            file.listFiles()?.forEach { deleteRecursivelySafe(it) }
+        if (!Files.isSymbolicLink(file.toPath()) && file.isDirectory) {
+            children(file).forEach { deleteRecursivelySafe(it) }
         }
-        return file.delete()
+        return deleteFile(file)
     }
 
     companion object {

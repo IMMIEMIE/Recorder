@@ -472,4 +472,39 @@ class SessionAudioCoreTest {
         recorder.begin(saved.last(), idC, "ja")
         assertEquals(2, recorder.currentSegmentIndex)
     }
+
+    @Test
+    fun stoppedDialogueRetainsOnlyFinalSideTranslationsWithoutChangingSessionJson() {
+        val saved = mutableListOf<SessionRecord>()
+        val recorder = SessionRecorder({ 1000L }, { _, _ -> Cancellable {} }, zone, object : SessionRecorder.Sink {
+            override fun save(record: SessionRecord) { saved += record }
+            override fun ended(id: String, record: SessionRecord?) {}
+        })
+        val third = SubtitleRow("first", "Hello", true, "你好", true, speaker = "unknown",
+            targetLanguage = "zh", sourceLanguage = "en",
+            translationA = "你好", translationADone = true,
+            translationB = "こんにちは", translationBDone = true)
+        recorder.begin(null, idA, "zh")
+        recorder.observe(SessionSnapshot(state = SessionState.RECORDING, rows = listOf(
+            third, third.copy(key = "draft", sourceDone = false),
+            third.copy(key = "second", translationB = "incomplete", translationBDone = false),
+        )))
+        recorder.finish()
+        val recent = recorder.finalizedDialogueRows()
+        assertEquals(setOf(0, 1), recent.keys)
+        assertEquals("こんにちは", recent.getValue(0).unknownTranslation("B", "ja"))
+        assertEquals("", recent.getValue(1).unknownTranslation("B", "ja"))
+        assertEquals("r:1", recent.getValue(1).key)
+        val json = saved.single().toJson()
+        assertFalse(json.contains("こんにちは"))
+        assertFalse(json.contains("incomplete"))
+        val history = third.copy(translationA = "", translationB = "")
+        assertEquals("你好", history.unknownTranslation("A", "zh"))
+        assertEquals("", history.unknownTranslation("B", "ja"))
+        assertEquals("你好", history.unknownTranslation("B", "zh"))
+        recorder.begin(saved.single(), idB, "zh")
+        recorder.observe(SessionSnapshot(state = SessionState.RECORDING, rows = listOf(third)))
+        recorder.finish()
+        assertEquals(setOf(2), recorder.finalizedDialogueRows().keys)
+    }
 }
