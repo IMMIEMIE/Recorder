@@ -158,7 +158,6 @@
     <string name="dialogue_side_by_side">ஒரே திசையில் காட்டு</string>
     <string name="dialogue_seat">பக்கம் %1$s · %2$s ▾</string>
     <string name="dialogue_speaker">பேச்சாளர் %1$s</string>
-    <string name="dialogue_unknown">மொழி அடையாளம் காணப்படவில்லை</string>
     <string name="dialogue_waiting">%1$s மொழிபெயர்ப்புகள் இங்கே தோன்றும்.</string>
     <string name="dialogue_start">தொடங்கு</string>
     <string name="dialogue_speech_on">மொழிபெயர்ப்பு ஒலி இயக்கு</string>

@@ -33,6 +33,11 @@ data class ScriptProfile(
     val latinWords: Int = 0,
     val other: Int = 0,
 ) {
+    operator fun plus(other: ScriptProfile) = ScriptProfile(
+        han + other.han, kana + other.kana, hangul + other.hangul, cyrillic + other.cyrillic,
+        latin + other.latin, latinWords + other.latinWords, this.other + other.other,
+    )
+
     val totalLetters: Int get() = han + kana + hangul + cyrillic + latin + other
 
     val isKanaMatrix: Boolean
@@ -251,7 +256,6 @@ object DialogueTurns {
         val dist0: Map<String, Double>,
         val dist1: Map<String, Double>,
         val fusedDist: Map<String, Double>,
-        val scriptConflict: Boolean,
         val scriptVote: String?,
         val nonLatinScriptVote: String?,
         val hasPairExclusiveMatrix: Boolean,
@@ -285,28 +289,8 @@ object DialogueTurns {
         val nonLatin1 = profile1?.let { nonLatinMatrixScriptLanguage(it, langA, langB) }
         val nonLatinScriptVote = if (scriptConflict) null else (nonLatin0 ?: nonLatin1)
 
-        val primarySource: String?
-        val primaryProfile: ScriptProfile?
-        when {
-            src0 != null && src1 != null -> {
-                if ((profile1?.totalLetters ?: 0) > (profile0?.totalLetters ?: 0)) {
-                    primarySource = src1
-                    primaryProfile = profile1
-                } else {
-                    primarySource = src0
-                    primaryProfile = profile0
-                }
-            }
-            src0 != null -> {
-                primarySource = src0
-                primaryProfile = profile0
-            }
-            else -> {
-                primarySource = src1
-                primaryProfile = profile1
-            }
-        }
-        val exclusiveMatrix = !scriptConflict && hasPairExclusiveMatrix(primaryProfile, langA, langB)
+        val combined = if (profile0 != null && profile1 != null) profile0 + profile1 else profile0 ?: profile1
+        val exclusiveMatrix = !scriptConflict && hasPairExclusiveMatrix(combined, langA, langB)
 
         val dist0 = if (src0 != null) normalizeHypotheses(lane0.hypotheses) else emptyMap()
         val dist1 = if (src1 != null) normalizeHypotheses(lane1.hypotheses) else emptyMap()
@@ -345,13 +329,12 @@ object DialogueTurns {
             langB = langB,
             src0 = src0,
             src1 = src1,
-            primarySource = primarySource,
+            primarySource = src0 ?: src1,
             profile0 = profile0,
             profile1 = profile1,
             dist0 = dist0,
             dist1 = dist1,
             fusedDist = fusedDist,
-            scriptConflict = scriptConflict,
             scriptVote = scriptVote,
             nonLatinScriptVote = nonLatinScriptVote,
             hasPairExclusiveMatrix = exclusiveMatrix,
@@ -431,8 +414,7 @@ object DialogueTurns {
 
         // D4: Translation-difference tie-breaker (T1 empty-echo & T2 echo-vs-rewrite).
         val hasLetters = (a.profile0?.totalLetters ?: 0) > 0 || (a.profile1?.totalLetters ?: 0) > 0
-        if (!a.scriptConflict &&
-            hasLetters &&
+        if (hasLetters &&
             (a.topOtherScore < 0.60 || a.hasPairExclusiveMatrix) &&
             lane0 != null && lane1 != null &&
             lane0.sourceDone && lane1.sourceDone &&
@@ -458,7 +440,7 @@ object DialogueTurns {
         if (!lane0.sourceDone || !lane1.sourceDone) return false
         if (lane0.translationDone && lane1.translationDone) return false
         val a = analyzeTurn(lane0, lane1, languageA, languageB)
-        if (a.hardConflict || a.scriptConflict) return false
+        if (a.hardConflict) return false
         val hasLetters = (a.profile0?.totalLetters ?: 0) > 0 || (a.profile1?.totalLetters ?: 0) > 0
         if (!hasLetters) return false
         return a.topOtherScore < 0.60 || a.hasPairExclusiveMatrix

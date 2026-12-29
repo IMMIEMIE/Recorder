@@ -158,7 +158,6 @@
     <string name="dialogue_side_by_side">Même sens</string>
     <string name="dialogue_seat">Côté %1$s · %2$s ▾</string>
     <string name="dialogue_speaker">Locuteur %1$s</string>
-    <string name="dialogue_unknown">Langue non identifiée</string>
     <string name="dialogue_waiting">Les traductions en %1$s s’afficheront ici.</string>
     <string name="dialogue_start">Démarrer</string>
     <string name="dialogue_speech_on">Activer l’audio traduit</string>

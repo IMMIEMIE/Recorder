@@ -158,7 +158,6 @@
     <string name="dialogue_side_by_side">같은 방향 보기</string>
     <string name="dialogue_seat">%1$s 측 · %2$s ▾</string>
     <string name="dialogue_speaker">화자 %1$s</string>
-    <string name="dialogue_unknown">언어 미확인</string>
     <string name="dialogue_waiting">%1$s 번역 내용이 여기에 표시됩니다.</string>
     <string name="dialogue_start">시작</string>
     <string name="dialogue_speech_on">번역 음성 켜기</string>

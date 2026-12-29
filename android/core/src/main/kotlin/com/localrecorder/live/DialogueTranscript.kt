@@ -77,6 +77,8 @@ internal class DialogueTranscript(
 
     /** Null defers routing; false discards a self-translation/ambiguous/third-language utterance permanently. */
     fun shouldPlay(lane: Int, key: String, otherHealthy: Boolean): Boolean? {
+        // After the classifier deadline, script-only fallback is for captions only.
+        if (closed) return false
         val turn = byId[lane][key] ?: return null
         val row = turn.sides[lane] ?: return null
         if (otherHealthy && turn.sides[1 - lane]?.source.isNullOrBlank()) return null
@@ -88,7 +90,7 @@ internal class DialogueTranscript(
         return when (decision.speaker) {
             "A" -> lane == 1
             "B" -> lane == 0
-            else -> if (!closed && otherHealthy && DialogueTurns.needsTranslationTieBreaker(lane0, lane1, languageA, languageB)) {
+            else -> if (otherHealthy && DialogueTurns.needsTranslationTieBreaker(lane0, lane1, languageA, languageB)) {
                 null
             } else {
                 false

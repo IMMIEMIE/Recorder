@@ -158,7 +158,6 @@
     <string name="dialogue_side_by_side">Gleiche Richtung</string>
     <string name="dialogue_seat">Seite %1$s · %2$s ▾</string>
     <string name="dialogue_speaker">Sprecher %1$s</string>
-    <string name="dialogue_unknown">Sprache nicht erkannt</string>
     <string name="dialogue_waiting">Übersetzungen ins %1$s erscheinen hier.</string>
     <string name="dialogue_start">Start</string>
     <string name="dialogue_speech_on">Audio einschalten</string>

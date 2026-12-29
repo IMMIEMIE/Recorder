@@ -158,7 +158,6 @@
     <string name="dialogue_side_by_side">同じ向きで表示</string>
     <string name="dialogue_seat">%1$s 側・%2$s ▾</string>
     <string name="dialogue_speaker">話者 %1$s</string>
-    <string name="dialogue_unknown">言語不明</string>
     <string name="dialogue_waiting">%1$s への翻訳がここに表示されます。</string>
     <string name="dialogue_start">開始</string>
     <string name="dialogue_speech_on">翻訳音声をオン</string>

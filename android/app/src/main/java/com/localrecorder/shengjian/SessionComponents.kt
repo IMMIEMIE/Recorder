@@ -234,7 +234,6 @@ internal fun SubtitleText(
     val draft = row.source.isNotEmpty() && !row.sourceDone || row.translation.isNotEmpty() && !row.translationDone
     val speaker = when (row.speaker) {
         "A", "B" -> stringResource(R.string.dialogue_speaker, row.speaker.orEmpty())
-        "unknown" -> stringResource(R.string.dialogue_unknown)
         else -> null
     }
     val caption = listOfNotNull(stamp, speaker, stringResource(R.string.transcribing).takeIf { draft }).joinToString("  ·  ")

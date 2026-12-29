@@ -158,7 +158,6 @@
     <string name="dialogue_side_by_side">同向显示</string>
     <string name="dialogue_seat">%1$s 方 · %2$s ▾</string>
     <string name="dialogue_speaker">说话方 %1$s</string>
-    <string name="dialogue_unknown">语种未识别</string>
     <string name="dialogue_waiting">译为%1$s的内容会显示在这里。</string>
     <string name="dialogue_start">开始</string>
     <string name="dialogue_speech_on">开启译音</string>

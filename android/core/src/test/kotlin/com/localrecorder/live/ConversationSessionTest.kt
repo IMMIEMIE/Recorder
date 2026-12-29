@@ -297,6 +297,23 @@ class ConversationSessionTest {
         assertEquals(listOf<Byte>(52), d.played)
     }
 
+    @Test fun classifierTimeoutCannotReleaseThirdLanguageAudio() {
+        val callbacks = mutableListOf<(Map<String, Double>) -> Unit>()
+        val d = Device(classifier = { _, _, _, done -> callbacks += done })
+        d.begin(voice = true, languageA = "zh", languageB = "en")
+        val (a, b) = d.sockets
+        a.sound("a1", 61)
+        b.sound("b1", 62)
+        a.words("a1", 100, "Bonjour", "你好")
+        b.words("b1", 110, "Bonjour", "Hello")
+        d.engine.stop()
+        a.listener.onEnd(null, false)
+        b.listener.onEnd(null, false)
+        d.advance(2_000)
+        callbacks.forEach { it(mapOf("fr" to 0.99)) }
+        assertTrue(d.played.isEmpty())
+    }
+
     @Test fun slowClassifierTimeoutSettlesWithUpgradedScriptRules() {
         val pending = mutableListOf<(Map<String, Double>) -> Unit>()
         val d = Device(classifier = { _, _, _, done -> pending += done })
