@@ -9,13 +9,48 @@ import java.nio.file.StandardCopyOption
 import java.time.ZoneId
 
 /**
- * One JSON file per session (`<id>.json`) in [directory]. Writes are atomic (temporary file, fsync,
- * rename). Unreadable, corrupt or newer-schema files are skipped, never deleted by reads. Not thread-safe:
- * the app calls it from one I/O thread.
+ * One JSON file per session (`<id>.json`) in [directory], plus optional local raw audio files under
+ * `audio/<id>/seg-<index>.m4a`. Writes are atomic (temporary file, fsync, rename). Unreadable,
+ * corrupt or newer-schema files are skipped, never deleted by reads. Not thread-safe: the app
+ * calls it from one I/O thread.
  */
 class SessionStore(val directory: File) {
     /** Test hook: runs after the temporary file is written, before it replaces the session file. */
     internal var beforeCommit: ((File) -> Unit)? = null
+
+    val audioRoot: File get() = File(directory, AUDIO_DIR_NAME)
+
+    fun audioDirectory(id: String): File {
+        require(SessionRecord.isValidId(id)) { "invalid session id" }
+        return File(audioRoot, id)
+    }
+
+    fun segmentAudioFile(id: String, segmentIndex: Int): File {
+        require(segmentIndex >= 0) { "invalid segment index" }
+        return File(audioDirectory(id), "seg-$segmentIndex.m4a")
+    }
+
+    fun segmentPartFile(id: String, segmentIndex: Int): File {
+        require(segmentIndex >= 0) { "invalid segment index" }
+        return File(audioDirectory(id), "seg-$segmentIndex.aac.part")
+    }
+
+    fun segmentTempFile(id: String, segmentIndex: Int): File {
+        require(segmentIndex >= 0) { "invalid segment index" }
+        return File(audioDirectory(id), "seg-$segmentIndex.m4a.tmp")
+    }
+
+    /**
+     * Resolves a segment's `audio_file` relative path strictly within `sessions/audio/<id>/`.
+     * Rejects path traversal (`..`, absolute paths, wrong session ID, or nested directories).
+     */
+    fun resolveAudioFile(id: String, relativePath: String?): File? {
+        if (!SessionRecord.isValidAudioRelativePath(id, relativePath)) return null
+        val expectedDir = audioDirectory(id).toPath().toAbsolutePath().normalize()
+        val candidate = directory.toPath().toAbsolutePath().resolve(relativePath!!).normalize()
+        if (!candidate.startsWith(expectedDir) || candidate.parent != expectedDir) return null
+        return candidate.toFile()
+    }
 
     /** Valid sessions, most recently updated first. */
     fun list(): List<SessionRecord> =
@@ -51,11 +86,46 @@ class SessionStore(val directory: File) {
         return renamed(record, title, zone).also(::save)
     }
 
-    fun delete(id: String): Boolean = SessionRecord.isValidId(id) && fileFor(id).delete()
+    fun delete(id: String): Boolean {
+        if (!SessionRecord.isValidId(id)) return false
+        val jsonDeleted = fileFor(id).delete()
+        val audioDeleted = deleteRecursivelySafe(audioDirectory(id))
+        return jsonDeleted || audioDeleted
+    }
 
-    /** Removes every file in the directory, including ones this version cannot read. */
+    /** Removes every file in the directory (including unreadable ones) and the entire `audio/` subtree. */
     fun deleteAll() {
-        directory.listFiles()?.forEach { if (it.isFile) it.delete() }
+        directory.listFiles()?.forEach {
+            if (it.isFile) it.delete()
+            else if (it.name == AUDIO_DIR_NAME && it.isDirectory) deleteRecursivelySafe(it)
+        }
+    }
+
+    /** Total bytes occupied by local raw audio files under `audio/`. */
+    fun totalAudioBytes(): Long = directoryBytesSafe(audioRoot)
+
+    /**
+     * Deletes every audio file under `audio/`, strips audio metadata from all readable saved
+     * sessions, and deletes any session that becomes completely empty (audio-only sessions with
+     * no text rows). Returns the IDs of removed empty sessions.
+     */
+    fun clearAllAudio(zone: ZoneId = ZoneId.systemDefault()): List<String> {
+        deleteRecursivelySafe(audioRoot)
+        val removed = ArrayList<String>()
+        for (record in list()) {
+            val hadAudioFields = record.segments.any {
+                it.audioFile != null || it.audioDurationMs != null || it.audioMime != null
+            }
+            if (!hadAudioFields) continue
+            val stripped = record.copy(segments = record.segments.map { it.withoutAudio() })
+            if (!stripped.hasContent) {
+                fileFor(record.id).delete()
+                removed.add(record.id)
+            } else {
+                save(stripped.retitled(zone))
+            }
+        }
+        return removed
     }
 
     private fun fileFor(id: String) = File(directory, "$id.json")
@@ -74,7 +144,29 @@ class SessionStore(val directory: File) {
         return record.takeIf { file.name == "${it.id}.json" }
     }
 
+    private fun directoryBytesSafe(root: File): Long {
+        if (!root.exists() || Files.isSymbolicLink(root.toPath())) return 0L
+        if (root.isFile) return root.length().coerceAtLeast(0L)
+        if (!root.isDirectory) return 0L
+        var sum = 0L
+        root.listFiles()?.forEach { child ->
+            sum += directoryBytesSafe(child)
+        }
+        return sum
+    }
+
+    private fun deleteRecursivelySafe(file: File): Boolean {
+        if (!file.exists()) return false
+        if (Files.isSymbolicLink(file.toPath())) return file.delete()
+        if (file.isDirectory) {
+            file.listFiles()?.forEach { deleteRecursivelySafe(it) }
+        }
+        return file.delete()
+    }
+
     companion object {
+        const val AUDIO_DIR_NAME = "audio"
+
         fun renamed(record: SessionRecord, title: String, zone: ZoneId): SessionRecord {
             val trimmed = SessionText.clean(title)
             return if (trimmed.isEmpty()) record.copy(titleEdited = false).retitled(zone)

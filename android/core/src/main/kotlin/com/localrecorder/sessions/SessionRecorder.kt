@@ -6,12 +6,24 @@ import com.localrecorder.live.SessionState
 import com.localrecorder.live.SubtitleRow
 import java.time.ZoneId
 
+/** Metadata of the finalized raw audio file recorded for a single segment. */
+data class SegmentAudio(
+    val relativePath: String,
+    val durationMs: Long,
+    val mime: String = SessionRecord.AUDIO_MIME_MP4,
+) {
+    val isValid: Boolean get() = relativePath.isNotBlank() && durationMs > 0L
+}
+
 /**
- * Turns the snapshots of one recording into a [SessionRecord]: only finalized text is kept. A row is
- * stored once its source is done (a translation-only row once its connection has ended); its
- * translation is stored once that is done, and a later translation updates the same row in place.
- * Break markers become `break` rows. Changes reach [Sink.save] at most about once a second, and
- * immediately on [flush] and when the recording ends. Call everything on the session thread.
+ * Turns the snapshots of one recording into a [SessionRecord]: finalized text and optional raw audio
+ * metadata are kept. A row is stored once its source is done (a translation-only row once its
+ * connection has ended); its translation is stored once that is done, and a later translation
+ * updates the same row in place. Break markers become `break` rows. If a segment ends with no text
+ * rows (e.g. network outage or service error) but valid raw audio (`durationMs > 0`), the segment
+ * and session are preserved (docs/SESSIONS.md #88). Changes reach [Sink.save] at most about once a
+ * second, and immediately on [flush] and when the recording ends. Call everything on the session
+ * thread.
  */
 class SessionRecorder(
     private val clock: () -> Long,
@@ -44,8 +56,12 @@ class SessionRecorder(
     var base: SessionRecord? = null
         private set
 
+    /** Segment index currently being recorded (valid while [record] is non-null). */
+    val currentSegmentIndex: Int get() = segment
+
     private var segment = 0
     private var segmentStart = 0L
+    private var segmentAudio: SegmentAudio? = null
     private var earlier: List<SessionRow> = emptyList()
     private val keys = ArrayList<String>()
     private val rows = ArrayList<SessionRow>()
@@ -63,6 +79,7 @@ class SessionRecorder(
         base = existing
         segment = start.segments.size
         segmentStart = now
+        segmentAudio = null
         earlier = start.rows
         keys.clear()
         rows.clear()
@@ -75,10 +92,29 @@ class SessionRecorder(
         return started
     }
 
+    /** Attaches finalized local raw audio metadata for the currently open segment. */
+    fun attachSegmentAudio(segmentIndex: Int, audio: SegmentAudio) {
+        val current = record ?: return
+        if (segmentIndex != segment || !audio.isValid) return
+        segmentAudio = audio
+        val segments = current.segments.toMutableList()
+        if (segmentIndex in segments.indices) {
+            segments[segmentIndex] = segments[segmentIndex].copy(
+                audioFile = audio.relativePath,
+                audioDurationMs = audio.durationMs,
+                audioMime = audio.mime,
+            )
+            record = current.copy(segments = segments).retitled(zone)
+            dirty = true
+        }
+    }
+
     /** Arrival time already tracked for subtitle offsets, including an unfinished row. */
     fun firstSeenAtMs(key: String): Long? = seen[key]?.atMs
 
-    fun observe(snapshot: SessionSnapshot) {
+    fun observe(snapshot: SessionSnapshot) = observe(snapshot, finishOnIdle = true)
+
+    fun observe(snapshot: SessionSnapshot, finishOnIdle: Boolean) {
         if (record == null) return
         if (snapshot.state != SessionState.IDLE) sawActive = true
         var changed = false
@@ -121,7 +157,7 @@ class SessionRecorder(
                 flush()
             }
         }
-        if (sawActive && snapshot.state == SessionState.IDLE) finish()
+        if (finishOnIdle && sawActive && snapshot.state == SessionState.IDLE) finish()
     }
 
     /** A blank title restores the automatic one. */
@@ -137,28 +173,36 @@ class SessionRecorder(
         pending?.cancel()
         pending = null
         val current = record ?: return
-        // A new session is written only once it has text.
-        if (!dirty || (base == null && rows.isEmpty())) return
+        // A new session is written only once it has text or valid raw audio.
+        if (!dirty || (base == null && rows.isEmpty() && segmentAudio?.isValid != true)) return
         dirty = false
         sink.save(current)
     }
 
-    /** Ends the segment; safe to call more than once. */
-    fun finish() {
+    /** Ends the segment; safe to call more than once. Optionally attaches finalized segment audio. */
+    fun finish(audio: SegmentAudio? = null) {
         val current = record ?: return
         pending?.cancel()
         pending = null
         record = null
         val previous = base
         base = null
+        val effectiveAudio = audio?.takeIf { it.isValid } ?: segmentAudio?.takeIf { it.isValid }
+        segmentAudio = null
         val final: SessionRecord? = when {
-            rows.isNotEmpty() -> {
+            rows.isNotEmpty() || effectiveAudio != null -> {
                 val now = clock()
                 val segments = current.segments.toMutableList()
-                segments[segments.lastIndex] = segments.last().copy(endedAtMs = now)
-                current.copy(segments = segments, updatedAtMs = now)
+                val last = segments.last()
+                segments[segments.lastIndex] = last.copy(
+                    endedAtMs = now,
+                    audioFile = effectiveAudio?.relativePath ?: last.audioFile,
+                    audioDurationMs = effectiveAudio?.durationMs ?: last.audioDurationMs,
+                    audioMime = effectiveAudio?.mime ?: last.audioMime,
+                )
+                current.copy(segments = segments, updatedAtMs = now).retitled(zone)
             }
-            // Nothing was said: the session stays as it was, apart from a rename.
+            // Neither text nor valid audio: the session stays as it was, apart from a rename.
             previous != null -> previous.copy(title = current.title, titleEdited = current.titleEdited)
             else -> null
         }

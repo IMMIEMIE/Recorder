@@ -34,6 +34,7 @@ import com.localrecorder.live.SessionSnapshot
 import com.localrecorder.live.SessionState
 import com.localrecorder.live.SpeechOutput
 import com.localrecorder.live.SubtitleRow
+import com.localrecorder.sessions.SegmentAudio
 import com.localrecorder.sessions.SessionExport
 import com.localrecorder.sessions.SessionRecord
 import com.localrecorder.sessions.SessionRecorder
@@ -74,6 +75,10 @@ data class UiState(
     val systemAudioSupported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
     val overlayPermissionGranted: Boolean = false,
     val startingProjection: Boolean = false,
+    val audioPlayback: AudioPlaybackState = AudioPlaybackState(),
+    val audioStorageBytes: Long = 0L,
+    val finalizingAudio: Boolean = false,
+    val exportingAudio: Boolean = false,
 ) {
     val viewingRecording: Boolean get() = recordingId != null && selectedId == recordingId
     val selectedTitle: String? get() = selectedId?.let { id -> sessions.firstOrNull { it.id == id }?.title ?: viewed?.title }
@@ -131,12 +136,27 @@ class SessionController(private val context: Context) : SessionPlatform {
         onChange = ::render,
     )
     private val zone: ZoneId get() = ZoneId.systemDefault()
-    private val library = SessionLibrary(File(context.filesDir, "sessions"), main) { message -> engine.notice(message) }
+    private val audioExportDir = File(context.cacheDir, "audio_export")
+    @Volatile private var activeRecordingSessionId: String? = null
+    private val library = SessionLibrary(
+        File(context.filesDir, "sessions"),
+        main,
+        activeRecordingId = { activeRecordingSessionId },
+    ) { message -> engine.notice(message) }
     private val recorder = SessionRecorder({ System.currentTimeMillis() }, ::schedule, ZoneId.systemDefault(), object : SessionRecorder.Sink {
         override fun save(record: SessionRecord) = library.save(record, options.saveSessions)
         override fun ended(id: String, record: SessionRecord?) = recordingEnded(id, record)
     })
     private var recordingSummary: SessionSummary? = null
+    private var rawRecorder: RawAudioRecorder? = null
+    private var pendingAudioFinishId: String? = null
+    private val audioPlayer = SessionAudioPlayer(
+        context = context.applicationContext,
+        audioManager = audioManager,
+        main = main,
+        onStateChanged = { playback -> _ui.update { it.copy(audioPlayback = playback) } },
+        onError = { engine.notice(LiveMessage.Raw(localizedContext().getString(R.string.audio_playback_failed))) },
+    )
     private var microphone: MicrophoneSource? = null
     private var playbackSource: PlaybackAudioSource? = null
     private var mixedSource: MixedAudioSource? = null
@@ -209,6 +229,8 @@ class SessionController(private val context: Context) : SessionPlatform {
         }
         configureMode()
         library.onChange = ::publishSessions
+        library.onAudioStorageChanged = { bytes -> _ui.update { it.copy(audioStorageBytes = bytes) } }
+        library.background { SessionAudioMerger.pruneStaleExports(audioExportDir) }
     }
 
     /**
@@ -216,7 +238,8 @@ class SessionController(private val context: Context) : SessionPlatform {
      * already obtained RECORD_AUDIO.
      */
     fun start() {
-        if (engine.snapshot.state != SessionState.IDLE || pendingProjection != null) return
+        if (engine.snapshot.state != SessionState.IDLE || pendingProjection != null || pendingAudioFinishId != null) return
+        audioPlayer.pause()
         activeCaptureMode = AudioSourceMode.MICROPHONE
         stagedProjection = null
         startEngineSession()
@@ -229,7 +252,8 @@ class SessionController(private val context: Context) : SessionPlatform {
      * is invoked, so we wait for RecordingService.onStartCommand() to confirm foreground entry.
      */
     fun startWithProjection(resultCode: Int, data: Intent) {
-        if (engine.snapshot.state != SessionState.IDLE || pendingProjection != null) return
+        if (engine.snapshot.state != SessionState.IDLE || pendingProjection != null || pendingAudioFinishId != null) return
+        audioPlayer.pause()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             engine.notice(LiveMessage.SystemAudioUnsupported)
             return
@@ -293,9 +317,11 @@ class SessionController(private val context: Context) : SessionPlatform {
     private fun startEngineSession() {
         val state = _ui.value
         val base = state.selectedId?.let { id -> state.viewed?.takeIf { it.id == id } ?: return }
+        audioPlayer.clear()
         // The live list shows only this recording; earlier rows come from the saved session.
         engine.clear()
         val record = recorder.begin(base, UUID.randomUUID().toString(), config.language)
+        activeRecordingSessionId = record.id
         val prefix = base?.takeIf { it.rows.isNotEmpty() }?.let {
             val startedAt = record.segments.last().startedAtMs
             val stamp = SessionText.stamp(startedAt, "yyyy-MM-dd HH:mm", zone)
@@ -308,7 +334,10 @@ class SessionController(private val context: Context) : SessionPlatform {
         _ui.update { it.copy(selectedId = record.id, viewed = null, viewError = "", recordingId = record.id, recordingPrefix = prefix) }
         publishSessions()
         engine.start(config, secrets.get(config.keyAccount).orEmpty(), options.autoReconnect)
-        if (engine.snapshot.state == SessionState.IDLE) recorder.finish()
+        if (engine.snapshot.state == SessionState.IDLE && pendingAudioFinishId == null) {
+            activeRecordingSessionId = null
+            recorder.finish()
+        }
     }
 
     fun stop() {
@@ -444,11 +473,17 @@ class SessionController(private val context: Context) : SessionPlatform {
 
     /** Shows a session; null shows a new, empty one. Recording continues in its own session. */
     fun select(id: String?) {
+        if (id != _ui.value.selectedId || id == _ui.value.recordingId) {
+            audioPlayer.clear()
+        }
         _ui.update { it.copy(selectedId = id, viewed = null, viewError = "") }
         if (id == null || id == _ui.value.recordingId) return
         library.load(id) { record ->
             if (_ui.value.selectedId != id) return@load
             _ui.update { it.copy(viewed = record, viewError = if (record == null) localizedContext().getString(R.string.session_read_detail_error) else "") }
+            if (record != null && _ui.value.recordingId != id) {
+                audioPlayer.load(record.id, record) { rel -> library.resolveAudioFile(record.id, rel) }
+            }
         }
     }
 
@@ -466,15 +501,115 @@ class SessionController(private val context: Context) : SessionPlatform {
 
     /** The session being recorded cannot be deleted. */
     fun delete(id: String) {
-        if (id == _ui.value.recordingId) return
+        if (id == _ui.value.recordingId || id == pendingAudioFinishId) return
+        if (_ui.value.audioPlayback.sessionId == id) audioPlayer.clear()
         library.delete(id)
         if (_ui.value.selectedId == id) select(null)
     }
 
     fun deleteAll() {
-        if (_ui.value.recordingId != null) return
+        if (_ui.value.recordingId != null || pendingAudioFinishId != null) return
+        audioPlayer.clear()
+        library.background { SessionAudioMerger.clearExportCache(audioExportDir) }
         library.deleteAll()
         select(null)
+    }
+
+    /** Deletes all local raw audio files while preserving text transcripts; empty audio-only sessions are removed. */
+    fun clearAllAudio(done: () -> Unit = {}) {
+        if (_ui.value.recordingId != null || pendingAudioFinishId != null) return
+        audioPlayer.clear()
+        library.background { SessionAudioMerger.clearExportCache(audioExportDir) }
+        library.clearAllAudio(zone) { removedIds, remainingBytes ->
+            _ui.update { it.copy(audioStorageBytes = remainingBytes) }
+            val currentSelected = _ui.value.selectedId
+            if (currentSelected != null && currentSelected in removedIds) {
+                select(null)
+            } else if (currentSelected != null && currentSelected != _ui.value.recordingId) {
+                library.load(currentSelected) { reloaded ->
+                    if (_ui.value.selectedId == currentSelected) {
+                        _ui.update { it.copy(viewed = reloaded) }
+                    }
+                }
+            }
+            done()
+        }
+    }
+
+    fun refreshAudioStorage() {
+        library.queryAudioStorageBytes { bytes -> _ui.update { it.copy(audioStorageBytes = bytes) } }
+    }
+
+    fun toggleAudioPlayback() = audioPlayer.togglePlayPause()
+    fun pauseAudioPlayback() = audioPlayer.pause()
+    fun releaseAudioPlayback() = audioPlayer.clear()
+    fun seekAudioTo(globalPositionMs: Long, autoPlay: Boolean = false) = audioPlayer.seekTo(globalPositionMs, autoPlay)
+    fun cycleAudioSpeed() = audioPlayer.cycleSpeed()
+
+    fun canSeekSubtitleRow(uiRowKey: String): Boolean {
+        val state = _ui.value
+        if (state.viewingRecording) return false
+        val viewed = state.viewed ?: return false
+        return audioPlayer.timelineRowPositionMs(viewed, uiRowKey) != null
+    }
+
+    fun seekAudioToSubtitleRow(uiRowKey: String): Boolean {
+        val state = _ui.value
+        if (state.viewingRecording) return false
+        val viewed = state.viewed ?: return false
+        val targetMs = audioPlayer.timelineRowPositionMs(viewed, uiRowKey) ?: return false
+        audioPlayer.seekTo(targetMs, autoPlay = true)
+        return true
+    }
+
+    private fun resolveAudioFiles(record: SessionRecord): List<File> =
+        record.segments.mapNotNull { seg ->
+            if (!seg.hasAudio) null
+            else library.resolveAudioFile(record.id, seg.audioFile)?.takeIf { it.isFile && it.length() > 0L }
+        }
+
+    fun hasExportableAudio(record: SessionRecord): Boolean =
+        record.id != _ui.value.recordingId && resolveAudioFiles(record).isNotEmpty()
+
+    /** Exports single-segment or losslessly merged multi-segment `.m4a` to a user-picked document URI. */
+    fun exportAudioToUri(record: SessionRecord, uri: android.net.Uri, done: (Boolean) -> Unit) {
+        if (_ui.value.exportingAudio) return
+        _ui.update { it.copy(exportingAudio = true) }
+        library.background {
+            val files = resolveAudioFiles(record)
+            val ok = try {
+                if (files.isEmpty()) false
+                else context.contentResolver.openOutputStream(uri)?.use { out ->
+                    SessionAudioMerger.exportToStream(files, audioExportDir, out)
+                } == true
+            } catch (_: Exception) {
+                false
+            }
+            main.post {
+                _ui.update { it.copy(exportingAudio = false) }
+                done(ok)
+            }
+        }
+    }
+
+    /** Prepares a named `.m4a` file under `cacheDir/audio_export/` for FileProvider sharing. */
+    fun prepareAudioShare(record: SessionRecord, done: (File?) -> Unit) {
+        if (_ui.value.exportingAudio) return
+        _ui.update { it.copy(exportingAudio = true) }
+        val fileName = SessionExport.audioFileName(record, zone)
+        library.background {
+            val files = resolveAudioFiles(record)
+            val prepared = try {
+                if (files.isEmpty()) null
+                else SessionAudioMerger.prepareShareFile(files, audioExportDir, fileName)
+            } catch (_: Exception) {
+                null
+            }
+            main.post {
+                _ui.update { it.copy(exportingAudio = false) }
+                done(prepared)
+            }
+        }
     }
 
     /** The full session for export; [done] gets null when it cannot be read. */
@@ -507,6 +642,7 @@ class SessionController(private val context: Context) : SessionPlatform {
         if (_ui.value.dialogueMode == enabled || engine.snapshot.state == SessionState.FINISHING || _ui.value.startingProjection) return
         // Dialogue mode always uses microphone only; never switch mid-session from system/mixed capture.
         if (enabled && engine.snapshot.state != SessionState.IDLE && activeCaptureMode.usesSystemAudio) return
+        if (enabled) audioPlayer.pause()
         _ui.update { it.copy(dialogueMode = enabled) }
         configureMode()
     }
@@ -686,10 +822,11 @@ class SessionController(private val context: Context) : SessionPlatform {
     }
 
     private fun recordingEnded(id: String, record: SessionRecord?) {
+        activeRecordingSessionId = null
         if (record == null) library.delete(id)
         recordingSummary = null
+        val selected = _ui.value.selectedId == id
         _ui.update {
-            val selected = it.selectedId == id
             it.copy(
                 recordingId = null,
                 recordingPrefix = emptyList(),
@@ -697,7 +834,51 @@ class SessionController(private val context: Context) : SessionPlatform {
                 viewed = if (selected) record else it.viewed,
             )
         }
+        if (selected && record != null && record.hasAudio) {
+            audioPlayer.load(record.id, record) { rel -> library.resolveAudioFile(record.id, rel) }
+        }
         publishSessions()
+        refreshAudioStorage()
+    }
+
+    private fun onRawAudioFinalized(sessionId: String, segmentIndex: Int, result: SegmentAudio?) {
+        if (result != null && result.isValid && recorder.record?.id == sessionId) {
+            recorder.attachSegmentAudio(segmentIndex, result)
+        }
+        if (pendingAudioFinishId == sessionId) {
+            pendingAudioFinishId = null
+            _ui.update { it.copy(finalizingAudio = false) }
+            if (engine.snapshot.state == SessionState.IDLE && recorder.record?.id == sessionId) {
+                recorder.finish()
+            }
+        }
+        refreshAudioStorage()
+    }
+
+    private fun onRawAudioDegraded(
+        sessionId: String,
+        segmentIndex: Int,
+        reason: RawAudioRecorder.DegradeReason,
+        partial: SegmentAudio?,
+    ) {
+        if (rawRecorder?.sessionId == sessionId && rawRecorder?.segmentIndex == segmentIndex) {
+            rawRecorder = null
+        }
+        if (partial != null && partial.isValid && recorder.record?.id == sessionId) {
+            recorder.attachSegmentAudio(segmentIndex, partial)
+        }
+        notifyRawAudioDegraded(reason)
+        refreshAudioStorage()
+    }
+
+    private fun notifyRawAudioDegraded(reason: RawAudioRecorder.DegradeReason) {
+        val resId = when (reason) {
+            RawAudioRecorder.DegradeReason.LOW_STORAGE -> R.string.notice_raw_audio_low_storage
+            RawAudioRecorder.DegradeReason.ENCODER_OR_IO_ERROR -> R.string.notice_raw_audio_failed
+        }
+        val text = localizedContext().getString(resId)
+        engine.notice(LiveMessage.Raw(text))
+        errorLog.record(LiveErrorEvents.audio(text, _ui.value.effectiveAudioMode.id))
     }
 
     private fun publishSessions() {
@@ -709,7 +890,10 @@ class SessionController(private val context: Context) : SessionPlatform {
     }
 
     private fun render(snapshot: SessionSnapshot) {
-        recorder.observe(snapshot)
+        val holdFinish = snapshot.state == SessionState.IDLE &&
+            pendingAudioFinishId != null &&
+            pendingAudioFinishId == recorder.record?.id
+        recorder.observe(snapshot, finishOnIdle = !holdFinish)
         _ui.update { it.copy(session = snapshot) }
         if (recorder.record?.summary != recordingSummary) publishSessions()
         syncOverlay()
@@ -758,10 +942,47 @@ class SessionController(private val context: Context) : SessionPlatform {
         configuration.profile.transport(listener, mainExecutor, allowLocalhost)
 
     override fun startCapture(onChunk: (ByteArray) -> Unit, onError: (String) -> Unit) {
-        when (activeCaptureMode) {
-            AudioSourceMode.MICROPHONE -> startMicrophoneCapture(onChunk, onError)
-            AudioSourceMode.SYSTEM_AUDIO -> startSystemAudioCapture(onChunk, onError, mixed = false)
-            AudioSourceMode.SYSTEM_AND_MIC -> startSystemAudioCapture(onChunk, onError, mixed = true)
+        val activeRecord = recorder.record
+        var startedRaw: RawAudioRecorder? = null
+        if (options.saveSessions && options.saveAudio && activeRecord != null) {
+            val segIndex = recorder.currentSegmentIndex
+            val (partFile, tmpFile, finalFile) = library.segmentAudioTargets(activeRecord.id, segIndex)
+            val relPath = SessionRecord.segmentAudioRelativePath(activeRecord.id, segIndex)
+            val candidate = RawAudioRecorder(
+                sessionId = activeRecord.id,
+                segmentIndex = segIndex,
+                partFile = partFile,
+                tmpM4aFile = tmpFile,
+                finalM4aFile = finalFile,
+                relativePath = relPath,
+                onDegraded = { reason, partial ->
+                    main.post { onRawAudioDegraded(activeRecord.id, segIndex, reason, partial) }
+                },
+            )
+            val failure = candidate.start()
+            if (failure == null) {
+                startedRaw = candidate
+                rawRecorder = candidate
+            } else {
+                notifyRawAudioDegraded(failure)
+            }
+        }
+        val tappedOnChunk: (ByteArray) -> Unit = { pcm ->
+            rawRecorder?.offer(pcm)
+            onChunk(pcm)
+        }
+        try {
+            when (activeCaptureMode) {
+                AudioSourceMode.MICROPHONE -> startMicrophoneCapture(tappedOnChunk, onError)
+                AudioSourceMode.SYSTEM_AUDIO -> startSystemAudioCapture(tappedOnChunk, onError, mixed = false)
+                AudioSourceMode.SYSTEM_AND_MIC -> startSystemAudioCapture(tappedOnChunk, onError, mixed = true)
+            }
+        } catch (e: Exception) {
+            if (startedRaw != null && rawRecorder === startedRaw) {
+                rawRecorder = null
+                startedRaw.finishAsync {}
+            }
+            throw e
         }
     }
 
@@ -882,6 +1103,17 @@ class SessionController(private val context: Context) : SessionPlatform {
         stagedProjection = null
         releaseProjection()
         releaseRouting()
+        val activeRaw = rawRecorder
+        rawRecorder = null
+        if (activeRaw != null) {
+            val recId = activeRaw.sessionId
+            val segIdx = activeRaw.segmentIndex
+            pendingAudioFinishId = recId
+            _ui.update { it.copy(finalizingAudio = true) }
+            activeRaw.finishAsync { result ->
+                main.post { onRawAudioFinalized(recId, segIdx, result) }
+            }
+        }
     }
 
     private fun releaseProjection() {
