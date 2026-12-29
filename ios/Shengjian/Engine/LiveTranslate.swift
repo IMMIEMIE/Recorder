@@ -42,7 +42,9 @@ struct LiveTranslateConfiguration: Codable, Equatable {
         result.language = target
         if profile.isVolcAst {
             var service = profile
-            service.sourceLanguage = source
+            let keepZhen = service.sourceLanguage.trimmingCharacters(in: .whitespacesAndNewlines) == "zhen"
+                && Set([source, target]) == ["zh", "en"]
+            service.sourceLanguage = keepZhen ? "zhen" : source
             result.catalog.use(service)
         }
         return result
