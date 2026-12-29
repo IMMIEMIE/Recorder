@@ -110,9 +110,9 @@ final class TranslationEngineTests: XCTestCase {
     }
 
     func testLanguageDetectionRoutesOnlyReceivingAudio() {
-        let turns = DialogueTurns(("zh", "en"), identify: { ($0 == "你好" ? "zh" : "en", 0.9) })
-        var a = LiveRow(id: "A1", startMs: 10, source: "你好", translation: "自译", sourceDone: true)
-        var b = LiveRow(id: "B3", startMs: 205, source: "你好", translation: "Hello", sourceDone: true)
+        let turns = DialogueTurns(("zh", "en"), identifySingle: { ($0 == "你好" ? "zh" : "en", 0.9) })
+        var a = LiveRow(id: "A1", startMs: 10, source: "你好", translation: "自译", sourceDone: true, translationDone: true, committed: true)
+        var b = LiveRow(id: "B3", startMs: 205, source: "你好", translation: "Hello", sourceDone: true, translationDone: true, committed: true)
         let first = turns.observe(a, side: 0)
         XCTAssertTrue(turns.store(Data([1]), for: a.id))
         XCTAssertEqual(turns.release(healthy: [true, true]), [])
@@ -120,6 +120,8 @@ final class TranslationEngineTests: XCTestCase {
         XCTAssertEqual(first.id, paired.id)
         XCTAssertEqual(paired.speaker, "A")
         XCTAssertEqual(paired.translation, "Hello")
+        XCTAssertEqual(paired.translationA, "自译")
+        XCTAssertEqual(paired.translationB, "Hello")
         XCTAssertTrue(turns.store(Data([2]), for: b.id))
         XCTAssertEqual(turns.release(healthy: [true, true]), [Data([2])])
         XCTAssertEqual(turns.release(healthy: [true, true]), [])
@@ -128,14 +130,20 @@ final class TranslationEngineTests: XCTestCase {
         _ = turns.observe(a, side: 0)
         let ambiguous = turns.observe(b, side: 1)
         XCTAssertEqual(ambiguous.speaker, "unknown")
-        XCTAssertTrue(ambiguous.translation.isEmpty)
+        XCTAssertNil(ambiguous.sourceLanguage)
+        XCTAssertEqual(ambiguous.translationA, "自译")
+        XCTAssertEqual(ambiguous.translationB, "Hello")
+        XCTAssertEqual(ambiguous.translation, "自译")
+        XCTAssertEqual(ambiguous.targetLanguage, "zh")
         XCTAssertTrue(turns.store(Data([3]), for: b.id))
+        XCTAssertTrue(turns.release(healthy: [true, true]).isEmpty)
+        XCTAssertTrue(turns.store(Data([4]), for: a.id))
         XCTAssertTrue(turns.release(healthy: [true, true]).isEmpty)
     }
 
     func testWeakShortUtteranceNeedsUnambiguousScriptAgreement() {
         func speaker(_ pair: (String, String), hint: String) -> String? {
-            let turns = DialogueTurns(pair, identify: { _ in (hint, 0.308) })
+            let turns = DialogueTurns(pair, identifySingle: { _ in (hint, 0.308) })
             let greeting = LiveRow(id: "1", startMs: 0, source: "Hello world.", sourceDone: true)
             return turns.observe(greeting, side: 0).speaker
         }
@@ -143,6 +151,434 @@ final class TranslationEngineTests: XCTestCase {
         XCTAssertEqual(speaker(("en", "fr"), hint: "en"), "unknown")
         XCTAssertEqual(speaker(("en", "zh"), hint: "fr"), "unknown")
         XCTAssertEqual(speaker(("en", "zh"), hint: "zh"), "unknown")
+    }
+
+    func testDirectedConfigurationPreservesZhenOnlyForChineseEnglishPair() {
+        var config = LiveTranslateConfiguration(language: "ja")
+        config.catalog.use(.seedLiveInterpret(sourceLanguage: "zhen"))
+
+        let enToZh = config.directed(from: "en", to: "zh")
+        XCTAssertEqual(enToZh.language, "zh")
+        XCTAssertEqual(enToZh.profile.sourceLanguage, "zhen")
+
+        let zhToEn = config.directed(from: "zh", to: "en")
+        XCTAssertEqual(zhToEn.language, "en")
+        XCTAssertEqual(zhToEn.profile.sourceLanguage, "zhen")
+
+        let jaToZh = config.directed(from: "ja", to: "zh")
+        XCTAssertEqual(jaToZh.language, "zh")
+        XCTAssertEqual(jaToZh.profile.sourceLanguage, "ja")
+
+        let zhToJa = config.directed(from: "zh", to: "ja")
+        XCTAssertEqual(zhToJa.language, "ja")
+        XCTAssertEqual(zhToJa.profile.sourceLanguage, "zh")
+
+        // Original one-way configuration remains untouched.
+        XCTAssertEqual(config.language, "ja")
+        XCTAssertEqual(config.profile.sourceLanguage, "zhen")
+
+        var autoSeed = LiveTranslateConfiguration(language: "zh")
+        autoSeed.catalog.use(.seedLiveInterpret(sourceLanguage: ""))
+        let directedAuto = autoSeed.directed(from: "en", to: "zh")
+        XCTAssertEqual(directedAuto.language, "zh")
+        XCTAssertEqual(directedAuto.profile.sourceLanguage, "en")
+
+        var qwen = LiveTranslateConfiguration(language: "zh")
+        qwen.catalog.use(.qwenDefault())
+        let directedQwen = qwen.directed(from: "en", to: "ja")
+        XCTAssertEqual(directedQwen.language, "ja")
+        XCTAssertEqual(directedQwen.profile.sourceLanguage, "")
+    }
+
+    func testScriptProfileAndNonLatinSlice() {
+        let zhCodeSwitch = ScriptProfile("用 Cursor 和 React 改一下这个 API 的 latency")
+        XCTAssertEqual(zhCodeSwitch.han, 8)
+        XCTAssertEqual(zhCodeSwitch.latinWords, 4)
+        XCTAssertTrue(zhCodeSwitch.isHanMatrix)
+        XCTAssertFalse(zhCodeSwitch.isLatinMatrix)
+        XCTAssertEqual(DialogueTurns.scriptLanguage("用 Cursor 和 React 改一下这个 API 的 latency", languageA: "zh", languageB: "en"), "zh")
+        XCTAssertTrue(DialogueTurns.isNonLatinMatrixScript("用 Cursor 和 React 改一下这个 API 的 latency", languageA: "zh", languageB: "en"))
+        XCTAssertNil(DialogueTurns.scriptLanguage("用 React 写页面", languageA: "zh", languageB: "ja"))
+
+        let enWithHan = ScriptProfile("I went to 北京 yesterday")
+        XCTAssertEqual(enWithHan.han, 2)
+        XCTAssertEqual(enWithHan.latinWords, 4)
+        XCTAssertFalse(enWithHan.isHanMatrix)
+        XCTAssertTrue(enWithHan.isLatinMatrix)
+        XCTAssertEqual(DialogueTurns.scriptLanguage("I went to 北京 yesterday", languageA: "zh", languageB: "en"), "en")
+        XCTAssertFalse(DialogueTurns.isNonLatinMatrixScript("I went to 北京 yesterday", languageA: "zh", languageB: "en"))
+        XCTAssertNil(DialogueTurns.scriptLanguage("I went to 北京 yesterday", languageA: "zh", languageB: "ja"))
+
+        let jaCodeSwitch = ScriptProfile("React でページを作る")
+        XCTAssertTrue(jaCodeSwitch.isKanaMatrix)
+        XCTAssertEqual(DialogueTurns.scriptLanguage("React でページを作る", languageA: "zh", languageB: "ja"), "ja")
+        XCTAssertTrue(DialogueTurns.isNonLatinMatrixScript("React でページを作る", languageA: "zh", languageB: "ja"))
+        XCTAssertNil(DialogueTurns.scriptLanguage("React でページを作る", languageA: "zh", languageB: "en"))
+
+        XCTAssertEqual(DialogueTurns.nonLatinSlice("用 React 写页面"), "用  写页面")
+        let merged = DialogueTurns.normalizeDistribution(["zh-Hans": 0.56, "zh-Hant": 0.52, "und": 0.4, "EN_US": 0.1])
+        XCTAssertEqual(merged["zh"], 1.0)
+        XCTAssertEqual(merged["en"], 0.1)
+        XCTAssertNil(merged["und"])
+    }
+
+    func testDialogueSharedCorpusMatrix1To7() {
+        func runPair(
+            _ pair: (String, String),
+            source0: String, trans0: String,
+            source1: String, trans1: String,
+            identify: @escaping (String) -> DialogueTurns.Distribution = DialogueTurns.detectLanguages
+        ) -> (row: LiveRow, released: [Data]) {
+            let turns = DialogueTurns(pair, identify: identify)
+            let r0 = LiveRow(id: "L0", startMs: 100, source: source0, translation: trans0,
+                             sourceDone: true, translationDone: true, committed: true)
+            let r1 = LiveRow(id: "L1", startMs: 120, source: source1, translation: trans1,
+                             sourceDone: true, translationDone: true, committed: true)
+            _ = turns.observe(r0, side: 0)
+            let row = turns.observe(r1, side: 1)
+            XCTAssertTrue(turns.store(Data([0xA0]), for: "L0"))
+            XCTAssertTrue(turns.store(Data([0xB1]), for: "L1"))
+            return (row, turns.release(healthy: [true, true]))
+        }
+
+        // #1 Pure Chinese (zh <-> en)
+        for identify in [{ (_: String) in ["zh": 0.99] }, DialogueTurns.detectLanguages] {
+            let res = runPair(("zh", "en"), source0: "今天天气很好", trans0: "今天天气很好",
+                              source1: "今天天气很好", trans1: "The weather is great today.", identify: identify)
+            XCTAssertEqual(res.row.speaker, "A")
+            XCTAssertEqual(res.row.sourceLanguage, "zh")
+            XCTAssertEqual(res.row.translation, "The weather is great today.")
+            XCTAssertEqual(res.row.targetLanguage, "en")
+            XCTAssertEqual(res.released, [Data([0xB1])])
+        }
+
+        // #2 Pure Japanese (zh <-> ja)
+        for identify in [{ (_: String) in ["ja": 0.99] }, DialogueTurns.detectLanguages] {
+            let res = runPair(("zh", "ja"), source0: "今日は駅の近くで友達と会う予定です。", trans0: "今天计划在车站附近和朋友见面。",
+                              source1: "今日は駅の近くで友達と会う予定です。", trans1: "今日は駅の近くで友達と会う予定です。", identify: identify)
+            XCTAssertEqual(res.row.speaker, "B")
+            XCTAssertEqual(res.row.sourceLanguage, "ja")
+            XCTAssertEqual(res.row.translation, "今天计划在车站附近和朋友见面。")
+            XCTAssertEqual(res.row.targetLanguage, "zh")
+            XCTAssertEqual(res.released, [Data([0xA0])])
+        }
+
+        // #3 Pure English (zh <-> en)
+        for identify in [{ (_: String) in ["en": 0.97] }, DialogueTurns.detectLanguages] {
+            let res = runPair(("zh", "en"), source0: "The meeting will start tomorrow morning.", trans0: "会议将于明天早上开始。",
+                              source1: "The meeting will start tomorrow morning.", trans1: "The meeting will start tomorrow morning.", identify: identify)
+            XCTAssertEqual(res.row.speaker, "B")
+            XCTAssertEqual(res.row.sourceLanguage, "en")
+            XCTAssertEqual(res.row.translation, "会议将于明天早上开始。")
+            XCTAssertEqual(res.row.targetLanguage, "zh")
+            XCTAssertEqual(res.released, [Data([0xA0])])
+        }
+
+        // #4 zh <-> en code-switching (high English ratio)
+        let codeSwitchSentences = [
+            "这个 PR 你 review 了吗？",
+            "用 Cursor 和 React 改一下这个 API 的 latency",
+            "API 的 latency 太高了",
+            "把那个 PDF 发我微信",
+        ]
+        for sentence in codeSwitchSentences {
+            for identify in [DialogueTurns.detectLanguages,
+                             { (_: String) in ["zh": 0.52, "en": 0.44] },
+                             { (_: String) in ["en": 0.70] }] {
+                let res = runPair(("zh", "en"), source0: sentence, trans0: sentence,
+                                  source1: sentence, trans1: "English translation", identify: identify)
+                XCTAssertEqual(res.row.speaker, "A", "Failed on \(sentence)")
+                XCTAssertEqual(res.row.sourceLanguage, "zh", "Failed on \(sentence)")
+                XCTAssertEqual(res.row.translation, "English translation")
+                XCTAssertEqual(res.released, [Data([0xB1])])
+            }
+        }
+
+        // #5 zh <-> ja Chinese with English nouns (real slice + raw biased distribution)
+        for sentence in ["用 React 写页面", "把 PDF 发我"] {
+            for identify in [DialogueTurns.detectLanguages,
+                             { (_: String) in ["en": 0.62, "zh": 0.33, "ja": 0.01] }] {
+                let res = runPair(("zh", "ja"), source0: sentence, trans0: sentence,
+                                  source1: sentence, trans1: "日本語の翻訳", identify: identify)
+                XCTAssertEqual(res.row.speaker, "A", "Failed on \(sentence)")
+                XCTAssertEqual(res.row.sourceLanguage, "zh", "Failed on \(sentence)")
+                XCTAssertEqual(res.row.translation, "日本語の翻訳")
+                XCTAssertEqual(res.released, [Data([0xB1])])
+            }
+        }
+
+        // #6 zh <-> ja Japanese with English nouns
+        for sentence in ["この API のレスポンスが遅い", "React でページを作る"] {
+            for identify in [DialogueTurns.detectLanguages,
+                             { (_: String) in ["en": 0.65, "ja": 0.30] }] {
+                let res = runPair(("zh", "ja"), source0: sentence, trans0: "中文译文",
+                                  source1: sentence, trans1: sentence, identify: identify)
+                XCTAssertEqual(res.row.speaker, "B", "Failed on \(sentence)")
+                XCTAssertEqual(res.row.sourceLanguage, "ja", "Failed on \(sentence)")
+                XCTAssertEqual(res.row.translation, "中文译文")
+                XCTAssertEqual(res.released, [Data([0xA0])])
+            }
+        }
+
+        // #7 English matrix with Chinese words counterexample (zh <-> en)
+        for sentence in ["I went to 北京 yesterday", "I'm flying to 北京 tomorrow"] {
+            for identify in [{ (_: String) in ["en": 0.99] }, DialogueTurns.detectLanguages] {
+                let res = runPair(("zh", "en"), source0: sentence, trans0: "我昨天去了北京",
+                                  source1: sentence, trans1: sentence, identify: identify)
+                XCTAssertEqual(res.row.speaker, "B", "Failed on \(sentence)")
+                XCTAssertEqual(res.row.sourceLanguage, "en", "Failed on \(sentence)")
+                XCTAssertEqual(res.row.translation, "我昨天去了北京")
+                XCTAssertEqual(res.released, [Data([0xA0])])
+            }
+        }
+    }
+
+    func testDialogueSharedCorpusMatrix8To14() {
+        func runPair(
+            _ pair: (String, String),
+            source0: String, trans0: String,
+            source1: String, trans1: String,
+            identify: @escaping (String) -> DialogueTurns.Distribution = DialogueTurns.detectLanguages
+        ) -> (row: LiveRow, released: [Data]) {
+            let turns = DialogueTurns(pair, identify: identify)
+            let r0 = LiveRow(id: "L0", startMs: 100, source: source0, translation: trans0,
+                             sourceDone: true, translationDone: true, committed: true)
+            let r1 = LiveRow(id: "L1", startMs: 120, source: source1, translation: trans1,
+                             sourceDone: true, translationDone: true, committed: true)
+            _ = turns.observe(r0, side: 0)
+            let row = turns.observe(r1, side: 1)
+            XCTAssertTrue(turns.store(Data([0xA0]), for: "L0"))
+            XCTAssertTrue(turns.store(Data([0xB1]), for: "L1"))
+            let released = turns.release(healthy: [true, true])
+            // Second release must never leak audio again.
+            XCTAssertTrue(turns.release(healthy: [true, true]).isEmpty)
+            return (row, released)
+        }
+
+        // #8 English matrix with Chinese words in zh <-> ja -> third-party unknown, dual translations, NO audio
+        for identify in [{ (_: String) in ["en": 0.99] }, DialogueTurns.detectLanguages] {
+            let res = runPair(("zh", "ja"),
+                              source0: "I went to 北京 yesterday", trans0: "我昨天去了北京",
+                              source1: "I went to 北京 yesterday", trans1: "昨日北京に行きました",
+                              identify: identify)
+            XCTAssertEqual(res.row.speaker, "unknown")
+            XCTAssertEqual(res.row.sourceLanguage, "en")
+            XCTAssertEqual(res.row.translationA, "我昨天去了北京")
+            XCTAssertTrue(res.row.translationADone)
+            XCTAssertEqual(res.row.translationB, "昨日北京に行きました")
+            XCTAssertTrue(res.row.translationBDone)
+            XCTAssertEqual(res.row.translation, "我昨天去了北京")
+            XCTAssertEqual(res.row.targetLanguage, "zh")
+            XCTAssertTrue(res.released.isEmpty)
+        }
+
+        // #9 zh <-> ja pure Han: separable / T2 echo tie-breaker / D0 hard conflict
+        let hanZh = runPair(("zh", "ja"), source0: "今天天气很好", trans0: "今天天气很好",
+                            source1: "今天天气很好", trans1: "今日はいい天気です",
+                            identify: { _ in ["zh": 0.99] })
+        XCTAssertEqual(hanZh.row.speaker, "A")
+        XCTAssertEqual(hanZh.row.sourceLanguage, "zh")
+        XCTAssertEqual(hanZh.released, [Data([0xB1])])
+
+        for identify in [{ (_: String) in ["ja": 0.91, "zh": 0.09] }, DialogueTurns.detectLanguages] {
+            let tokyo = runPair(("zh", "ja"), source0: "東京", trans0: "东京",
+                                source1: "東京", trans1: "東京", identify: identify)
+            XCTAssertEqual(tokyo.row.speaker, "B")
+            XCTAssertEqual(tokyo.row.sourceLanguage, "ja")
+            XCTAssertEqual(tokyo.released, [Data([0xA0])])
+        }
+
+        // T2 echo vs rewrite + deferred audio release waiting for translationDone
+        let tieTurns = DialogueTurns(("zh", "ja"), identify: { _ in ["zh": 0.46, "ja": 0.44] })
+        _ = tieTurns.observe(LiveRow(id: "T0", startMs: 100, source: "大丈夫", translation: "", sourceDone: true, translationDone: false), side: 0)
+        _ = tieTurns.observe(LiveRow(id: "T1", startMs: 110, source: "大丈夫", translation: "", sourceDone: true, translationDone: false), side: 1)
+        XCTAssertTrue(tieTurns.store(Data([0xA0]), for: "T0"))
+        XCTAssertTrue(tieTurns.store(Data([0xB1]), for: "T1"))
+        // Must wait for translations to finish before discarding or releasing audio.
+        XCTAssertTrue(tieTurns.release(healthy: [true, true]).isEmpty)
+        _ = tieTurns.observe(LiveRow(id: "T0", startMs: 100, source: "大丈夫", translation: "没关系", sourceDone: true, translationDone: true, committed: true), side: 0)
+        let daijoubu = tieTurns.observe(LiveRow(id: "T1", startMs: 110, source: "大丈夫", translation: "大丈夫", sourceDone: true, translationDone: true, committed: true), side: 1)
+        XCTAssertEqual(daijoubu.speaker, "B")
+        XCTAssertEqual(daijoubu.sourceLanguage, "ja")
+        XCTAssertEqual(daijoubu.translation, "没关系")
+        XCTAssertEqual(tieTurns.release(healthy: [true, true]), [Data([0xA0])])
+
+        let conflict = runPair(("zh", "ja"), source0: "短句", trans0: "译A",
+                               source1: "こんにちは", trans1: "译B",
+                               identify: { $0 == "短句" ? ["zh": 0.95] : ["ja": 0.95] })
+        XCTAssertEqual(conflict.row.speaker, "unknown")
+        XCTAssertNil(conflict.row.sourceLanguage)
+        XCTAssertEqual(conflict.row.translationA, "译A")
+        XCTAssertEqual(conflict.row.translationB, "译B")
+        XCTAssertTrue(conflict.released.isEmpty)
+
+        // #10 Two-lane slight ASR mismatch fusion
+        let mismatch = runPair(("zh", "en"),
+                               source0: "这个PR你review了吗", trans0: "这个PR你review了吗",
+                               source1: "这个 PR 你 review 了 吗", trans1: "Have you reviewed this PR?",
+                               identify: { text in
+                                   text.contains("PR 你") ? ["en": 0.51, "zh": 0.46] : ["zh": 0.54, "en": 0.43]
+                               })
+        XCTAssertEqual(mismatch.row.speaker, "A")
+        XCTAssertEqual(mismatch.row.sourceLanguage, "zh")
+        XCTAssertEqual(mismatch.row.translation, "Have you reviewed this PR?")
+        XCTAssertEqual(mismatch.released, [Data([0xB1])])
+
+        // #11 Same-script relative advantage (en <-> fr)
+        for identify in [{ (_: String) in ["fr": 0.55, "en": 0.05] }, DialogueTurns.detectLanguages] {
+            let french = runPair(("en", "fr"),
+                                 source0: "Bonjour, comment allez-vous?", trans0: "Hello, how are you?",
+                                 source1: "Bonjour, comment allez-vous?", trans1: "Bonjour, comment allez-vous?",
+                                 identify: identify)
+            XCTAssertEqual(french.row.speaker, "B")
+            XCTAssertEqual(french.row.sourceLanguage, "fr")
+            XCTAssertEqual(french.row.translation, "Hello, how are you?")
+            XCTAssertEqual(french.released, [Data([0xA0])])
+        }
+
+        // #12 Gemini no-echo (echoTargetLanguage: false) -> T1 tie-breaker
+        let gemini = runPair(("zh", "ja"),
+                             source0: "今天开会", trans0: "",
+                             source1: "今天开会", trans1: "今日は会議があります",
+                             identify: { _ in ["zh": 0.48, "ja": 0.46] })
+        XCTAssertEqual(gemini.row.speaker, "A")
+        XCTAssertEqual(gemini.row.sourceLanguage, "zh")
+        XCTAssertEqual(gemini.row.translation, "今日は会議があります")
+        XCTAssertEqual(gemini.row.targetLanguage, "ja")
+        XCTAssertEqual(gemini.released, [Data([0xB1])])
+
+        // #13 Pure third-party language dual-side translation (zh <-> ja, English speech)
+        for identify in [{ (_: String) in ["en": 0.97] }, DialogueTurns.detectLanguages] {
+            let third = runPair(("zh", "ja"),
+                                source0: "The meeting will start tomorrow morning.", trans0: "会议将于明天早上开始。",
+                                source1: "The meeting will start tomorrow morning.", trans1: "会議は明日の朝始まります。",
+                                identify: identify)
+            XCTAssertEqual(third.row.speaker, "unknown")
+            XCTAssertEqual(third.row.sourceLanguage, "en")
+            XCTAssertEqual(third.row.translationA, "会议将于明天早上开始。")
+            XCTAssertEqual(third.row.translationB, "会議は明日の朝始まります。")
+            XCTAssertEqual(third.row.translation, "会议将于明天早上开始。")
+            XCTAssertEqual(third.row.targetLanguage, "zh")
+            XCTAssertTrue(third.released.isEmpty)
+        }
+
+        // Primary fallback when translationA is empty and translationB is non-empty on unknown
+        let fallbackB = runPair(("zh", "ja"),
+                                source0: "The meeting will start tomorrow morning.", trans0: "",
+                                source1: "The meeting will start tomorrow morning.", trans1: "会議は明日の朝始まります。",
+                                identify: { _ in ["en": 0.97] })
+        XCTAssertEqual(fallbackB.row.speaker, "unknown")
+        XCTAssertEqual(fallbackB.row.translationA, "")
+        XCTAssertEqual(fallbackB.row.translationB, "会議は明日の朝始まります。")
+        XCTAssertEqual(fallbackB.row.translation, "会議は明日の朝始まります。")
+        XCTAssertEqual(fallbackB.row.targetLanguage, "ja")
+        XCTAssertTrue(fallbackB.released.isEmpty)
+
+        // #14 Short utterances and numbers fallback (zh <-> en)
+        let number = runPair(("zh", "en"), source0: "42", trans0: "四十二",
+                             source1: "42", trans1: "forty-two")
+        XCTAssertEqual(number.row.speaker, "unknown")
+        XCTAssertNil(number.row.sourceLanguage)
+        XCTAssertEqual(number.row.translationA, "四十二")
+        XCTAssertEqual(number.row.translationB, "forty-two")
+        XCTAssertEqual(number.row.translation, "四十二")
+        XCTAssertEqual(number.row.targetLanguage, "zh")
+        XCTAssertTrue(number.released.isEmpty)
+
+        for identify in [{ (_: String) in ["en": 0.133, "nl": 0.107] }, DialogueTurns.detectLanguages] {
+            let hello = runPair(("zh", "en"), source0: "Hello", trans0: "你好",
+                                source1: "Hello", trans1: "Hello", identify: identify)
+            XCTAssertEqual(hello.row.speaker, "B")
+            XCTAssertEqual(hello.row.sourceLanguage, "en")
+            XCTAssertEqual(hello.released, [Data([0xA0])])
+        }
+
+        for identify in [{ (_: String) in ["es": 0.45, "en": 0.10] }, DialogueTurns.detectLanguages] {
+            let hola = runPair(("zh", "en"), source0: "Hola", trans0: "你好",
+                               source1: "Hola", trans1: "Hello", identify: identify)
+            XCTAssertEqual(hola.row.speaker, "unknown")
+            XCTAssertNil(hola.row.sourceLanguage)
+            XCTAssertEqual(hola.row.translationA, "你好")
+            XCTAssertEqual(hola.row.translationB, "Hello")
+            XCTAssertTrue(hola.released.isEmpty)
+        }
+    }
+
+    func testDialogueStreamingAudioGatingEmptyUnknownAndVoteSplit() {
+        // Streaming updates never release audio even when script pre-detection identifies speaker.
+        let streaming = DialogueTurns(("zh", "en"))
+        let draft0 = streaming.observe(LiveRow(id: "S0", startMs: 0, source: "今天天气", translation: "", sourceDone: false), side: 0)
+        let draft1 = streaming.observe(LiveRow(id: "S1", startMs: 20, source: "今天天气", translation: "Today's weather", sourceDone: false), side: 1)
+        XCTAssertEqual(draft0.speaker, "A")
+        XCTAssertEqual(draft1.speaker, "A")
+        XCTAssertEqual(draft1.translationB, "Today's weather")
+        XCTAssertTrue(streaming.store(Data([0xB1]), for: "S1"))
+        XCTAssertTrue(streaming.release(healthy: [true, true]).isEmpty)
+
+        // Unknown row with both translations empty keeps targetLanguage nil and tracks both-sides done state.
+        let emptyUnknown = DialogueTurns(("zh", "en"))
+        let partialNum = emptyUnknown.observe(LiveRow(id: "N0", startMs: 0, source: "42", translation: "", sourceDone: true, translationDone: false), side: 0)
+        XCTAssertEqual(partialNum.speaker, "unknown")
+        XCTAssertEqual(partialNum.translation, "")
+        XCTAssertFalse(partialNum.translationDone)
+        XCTAssertNil(partialNum.targetLanguage)
+        _ = emptyUnknown.observe(LiveRow(id: "N0", startMs: 0, source: "42", translation: "", sourceDone: true, translationDone: true, committed: true), side: 0)
+        let doneNum = emptyUnknown.observe(LiveRow(id: "N1", startMs: 10, source: "42", translation: "", sourceDone: true, translationDone: true, committed: true), side: 1)
+        XCTAssertEqual(doneNum.speaker, "unknown")
+        XCTAssertEqual(doneNum.translation, "")
+        XCTAssertTrue(doneNum.translationDone)
+        XCTAssertTrue(doneNum.committed)
+        XCTAssertNil(doneNum.targetLanguage)
+
+        // D3a rule 3 non-matrix vote-split fusion on same-script pair (en <-> fr).
+        let split = DialogueTurns(("en", "fr"), identify: { text in
+            text.hasPrefix("A:") ? ["en": 0.56, "fr": 0.42] : ["en": 0.48, "fr": 0.34]
+        })
+        _ = split.observe(LiveRow(id: "F0", startMs: 0, source: "A: cafe menu", translation: "A", sourceDone: true, translationDone: true), side: 0)
+        let fused = split.observe(LiveRow(id: "F1", startMs: 20, source: "B: cafe menu", translation: "B", sourceDone: true, translationDone: true), side: 1)
+        XCTAssertEqual(fused.speaker, "A")
+        XCTAssertEqual(fused.sourceLanguage, "en")
+    }
+
+    @MainActor func testDialogueEngineVolcAstZhenAndThirdPartyAudioSuppression() {
+        let f = Fixture()
+        let engine = f.engine
+        var played: [Data] = []
+        engine.onPCM = { played.append($0) }
+
+        var config = LiveTranslateConfiguration(audioOutput: true)
+        config.catalog.use(.seedLiveInterpret(sourceLanguage: "zhen"))
+        engine.start(configuration: config, key: "mock", dialogue: ("zh", "en"))
+        XCTAssertEqual(f.sessions.map { $0.config?.language }, ["zh", "en"])
+        XCTAssertEqual(f.sessions.map { $0.config?.profile.sourceLanguage }, ["zhen", "zhen"])
+        f.sessions.forEach { $0.onReady?() }
+
+        engine.configureDialogue(("zh", "ja"))
+        let laneA = f.sessions[2]
+        let laneB = f.sessions[3]
+        XCTAssertEqual(laneA.config?.language, "zh")
+        XCTAssertEqual(laneA.config?.profile.sourceLanguage, "ja")
+        XCTAssertEqual(laneB.config?.language, "ja")
+        XCTAssertEqual(laneB.config?.profile.sourceLanguage, "zh")
+        laneA.onReady?()
+        laneB.onReady?()
+
+        // Third-party English speech in zh <-> ja dialogue: keep both translations, suppress audio.
+        laneA.text("third-a", "The meeting will start tomorrow morning.", "会议将于明天早上开始。")
+        laneB.text("third-b", "The meeting will start tomorrow morning.", "会議は明日の朝始まります。")
+        laneA.onEvent?(.replayClip(segmentID: "third-a", pcm: Data([1, 2])))
+        laneB.onEvent?(.replayClip(segmentID: "third-b", pcm: Data([3, 4])))
+        let lastRow = engine.rows.last
+        XCTAssertEqual(lastRow?.speaker, "unknown")
+        XCTAssertEqual(lastRow?.sourceLanguage, "en")
+        XCTAssertEqual(lastRow?.translationA, "会议将于明天早上开始。")
+        XCTAssertEqual(lastRow?.translationB, "会議は明日の朝始まります。")
+        XCTAssertEqual(lastRow?.translation, "会议将于明天早上开始。")
+        XCTAssertEqual(lastRow?.targetLanguage, "zh")
+        XCTAssertTrue(played.isEmpty)
+
+        engine.stop()
+        f.sessions.forEach { $0.onEnd?(nil) }
     }
 
     func testAudioMappingAndRollingConnectionBudget() {
