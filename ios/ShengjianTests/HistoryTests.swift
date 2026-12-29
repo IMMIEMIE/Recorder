@@ -109,6 +109,17 @@ final class HistoryTests: XCTestCase {
         await library.waitForIO()
         XCTAssertTrue(store.list().isEmpty)
         XCTAssertEqual(library.selected?.rows.first?.source, "private")
+        library.begin(targetLanguage: "en")
+        XCTAssertFalse(library.shouldRecordAudio)
+        library.finish()
+        library.selectedID = nil
+        library.begin(targetLanguage: "en")
+        XCTAssertTrue(library.shouldRecordAudio)
+        library.update(rows: [.init(id: "gap", startMs: 0, marker: "interrupted")])
+        library.finish()
+        XCTAssertNil(library.selected)
+        await library.waitForIO()
+        XCTAssertTrue(store.list().isEmpty)
     }
 
     func testMarkdownAndDialogueExport() throws {
@@ -246,6 +257,10 @@ final class HistoryTests: XCTestCase {
         let symlink = audioDir.appendingPathComponent("escape.m4a")
         try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: outsideFile)
         XCTAssertNil(store.resolveAudioURL(for: id, relativePath: "audio/\(id)/escape.m4a"))
+        let linkedDir = try XCTUnwrap(store.audioDirectory(for: otherID))
+        try FileManager.default.createSymbolicLink(at: linkedDir, withDestinationURL: audioDir)
+        XCTAssertNil(store.resolveAudioURL(for: otherID, relativePath: "audio/\(otherID)/seg-0.m4a"))
+        XCTAssertThrowsError(try store.ensureAudioDirectory(for: otherID))
     }
 
     func testAudioTimelineMultiSegmentSeekAndMapping() throws {

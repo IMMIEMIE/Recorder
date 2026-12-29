@@ -28,7 +28,8 @@ struct SessionAudioTimeline: Equatable, Sendable {
         for (index, segment) in session.segments.enumerated() {
             guard segment.hasValidAudio,
                   let relativePath = segment.audioFile,
-                  let durationMs = segment.audioDurationMs,
+                  relativePath == SessionRecord.relativeAudioPath(sessionID: session.id, segmentIndex: index),
+                  let durationMs = segment.audioDurationMs, durationMs <= Int64.max - cursor,
                   let url = store.resolveAudioURL(for: session.id, relativePath: relativePath) else { continue }
             if checkFileExists && !fm.fileExists(atPath: url.path) { continue }
             built.append(Entry(segmentIndex: index, url: url, startMs: cursor, durationMs: durationMs))

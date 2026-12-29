@@ -28,19 +28,18 @@ enum SessionAudioMerger {
     /// - Multiple segments: losslessly concatenates into a temporary `.m4a` file (`isTemporary = true`).
     static func prepareExportURL(
         for session: SessionRecord,
-        store: SessionStore,
-        temporaryDirectory: URL = FileManager.default.temporaryDirectory
+        store: SessionStore
     ) async throws -> (url: URL, isTemporary: Bool) {
         let urls = segmentURLs(for: session, store: store)
         guard !urls.isEmpty else { throw SessionAudioError.noAudio }
         if urls.count == 1 {
             return (urls[0], false)
         }
-        let dir = temporaryDirectory.appendingPathComponent("shengjian-export-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try store.createAudioExportDirectory(for: session.id)
         let destURL = dir.appendingPathComponent(SessionExport.audioFileName(session), isDirectory: false)
         do {
             try await merge(urls: urls, to: destURL)
+            guard urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else { throw SessionAudioError.noAudio }
             return (destURL, true)
         } catch {
             try? FileManager.default.removeItem(at: dir)
@@ -52,13 +51,11 @@ enum SessionAudioMerger {
     /// (zero-copy hardlink/copy for single segment, lossless merge for multi-segment).
     static func prepareFriendlyShareURL(
         for session: SessionRecord,
-        store: SessionStore,
-        temporaryDirectory: URL = FileManager.default.temporaryDirectory
+        store: SessionStore
     ) async throws -> URL {
         let urls = segmentURLs(for: session, store: store)
         guard !urls.isEmpty else { throw SessionAudioError.noAudio }
-        let dir = temporaryDirectory.appendingPathComponent("shengjian-share-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try store.createAudioExportDirectory(for: session.id)
         let destURL = dir.appendingPathComponent(SessionExport.audioFileName(session), isDirectory: false)
         do {
             if urls.count == 1 {
@@ -71,6 +68,7 @@ enum SessionAudioMerger {
             } else {
                 try await merge(urls: urls, to: destURL)
             }
+            guard urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else { throw SessionAudioError.noAudio }
             return destURL
         } catch {
             try? FileManager.default.removeItem(at: dir)

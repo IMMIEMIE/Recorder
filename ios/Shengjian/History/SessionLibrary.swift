@@ -24,7 +24,9 @@ final class SessionLibrary {
         didSet { defaults.set(saveAudio, forKey: Self.saveAudioKey) }
     }
     /// Original audio is only written when both session persistence and original audio recording are enabled.
-    var shouldRecordAudio: Bool { saveSessions && saveAudio }
+    var shouldRecordAudio: Bool {
+        loaded && saveSessions && saveAudio && !memoryOnly.contains(recordingID ?? selectedID ?? "")
+    }
     var selectedID: String? {
         didSet { historicalRows = nil }
     }
@@ -44,42 +46,26 @@ final class SessionLibrary {
     @ObservationIgnored private var previous: SessionRecord?
     @ObservationIgnored private var historicalRows: (language: String, rows: [LiveRow])?
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingFinalizations: [Task<Void, Never>] = []
+    @ObservationIgnored private var pendingFinalization: Task<Void, Never>?
 
     init(store: SessionStore = SessionStore(), defaults: UserDefaults = .standard) {
         self.store = store
         self.defaults = defaults
         self.saveSessions = defaults.object(forKey: Self.saveKey) as? Bool ?? true
         self.saveAudio = defaults.object(forKey: Self.saveAudioKey) as? Bool ?? true
-        io.async { [weak self] in
+        // Recovery must have exclusive disk access before exposing the list. Even a new Watch
+        // session can enqueue a text save immediately, so hold all writes until recovery finishes.
+        io.suspend()
+        recoveryTask = Task.detached(priority: .utility) { [weak self, io] in
+            defer { io.resume() }
+            _ = await SessionAudioRecovery.recoverAndClean(store: store)
             let list = store.list()
             let bytes = store.totalAudioBytes()
-            DispatchQueue.main.async { [weak self] in
+            await MainActor.run { [weak self] in
                 guard let self else { return }
                 for file in list where self.records[file.id] == nil { self.records[file.id] = file }
                 self.audioStorageBytes = bytes
                 self.loaded = true
-                self.scheduleStartupRecovery()
-            }
-        }
-    }
-
-    private func scheduleStartupRecovery() {
-        let store = self.store
-        let activeIDs = recordingID.map { Set([$0]) } ?? []
-        recoveryTask = Task.detached(priority: .utility) { [weak self] in
-            let report = await SessionAudioRecovery.recoverAndClean(store: store, activeSessionIDs: activeIDs)
-            let refreshed = report.recoveredSessionIDs.isEmpty ? nil : store.list()
-            let bytes = store.totalAudioBytes()
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                if let refreshed {
-                    for file in refreshed where file.id != self.recordingID {
-                        self.records[file.id] = file
-                    }
-                    self.historicalRows = nil
-                }
-                self.audioStorageBytes = bytes
             }
         }
     }
@@ -149,7 +135,10 @@ final class SessionLibrary {
         guard let pending else { return }
         pending.cancel()
         self.pending = nil
-        if let id = recordingID, let record = records[id] { save(record) }
+        if let id = recordingID, let record = records[id],
+           record.rows.dropFirst(previous?.rows.count ?? 0).contains(where: { $0.kind == .text }) {
+            save(record)
+        }
     }
 
     func finish(segmentAudio: RecordedSegmentAudio? = nil) {
@@ -158,7 +147,8 @@ final class SessionLibrary {
         pending = nil
         let validAudio = segmentAudio.flatMap { $0.durationMs > 0 && !$0.relativePath.isEmpty ? $0 : nil }
 
-        if positions.isEmpty && validAudio == nil {
+        let hasText = record.rows.dropFirst(previous?.rows.count ?? 0).contains { $0.kind == .text }
+        if !hasText && validAudio == nil {
             // A canceled connection with neither finalized text nor valid audio should not create a blank session.
             if var original = previous {
                 original.title = record.title
@@ -188,8 +178,9 @@ final class SessionLibrary {
             if !saveSessions { memoryOnly.insert(id) }
             records[id] = record
             save(record)
-            if validAudio != nil { refreshAudioStorage() }
         }
+        // Include any recoverable partial stream left by a failed remux in the storage total.
+        if shouldRecordAudio || validAudio != nil { refreshAudioStorage() }
         positions.removeAll()
         previous = nil
         recordingID = nil
@@ -217,7 +208,7 @@ final class SessionLibrary {
     }
 
     func delete(id: String) {
-        guard id != recordingID, let file = records.removeValue(forKey: id) else { return }
+        guard loaded, id != recordingID, let file = records.removeValue(forKey: id) else { return }
         if selectedID == id { selectedID = nil }
         perform({ try $0.delete(id: id) }, refreshAudio: true, onFailure: { $0.records[id] = file })
     }
@@ -317,22 +308,13 @@ final class SessionLibrary {
 
     /// Registers an asynchronous audio-finalization task so `waitForIO()` can deterministically wait for it.
     func trackPendingFinalization(_ task: Task<Void, Never>) {
-        pendingFinalizations.append(task)
+        pendingFinalization = task
     }
 
     // For tests and callers that need to observe the file immediately after flushing or recovery.
     func waitForIO() async {
-        while !pendingFinalizations.isEmpty {
-            let batch = pendingFinalizations
-            pendingFinalizations.removeAll()
-            for task in batch { await task.value }
-        }
-        await withCheckedContinuation { continuation in
-            io.async { DispatchQueue.main.async { continuation.resume() } }
-        }
-        if let recovery = recoveryTask {
-            await recovery.value
-        }
+        await recoveryTask?.value
+        await pendingFinalization?.value
         await withCheckedContinuation { continuation in
             io.async { DispatchQueue.main.async { continuation.resume() } }
         }

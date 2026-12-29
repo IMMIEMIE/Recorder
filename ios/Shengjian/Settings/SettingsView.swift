@@ -73,15 +73,16 @@ struct SettingsView: View {
                         }
                     }
                     Toggle(tr("save_history"), isOn: $library.saveSessions)
+                        .disabled(model.recordingLocked)
                     Toggle(isOn: $library.saveAudio) {
                         VStack(alignment: .leading) {
                             Text(tr("save_audio"))
                             Text(tr(!library.saveSessions ? "save_audio_requires_history" :
-                                    model.active ? "save_audio_recording_locked" : "save_audio_short"))
+                                    model.recordingLocked ? "save_audio_recording_locked" : "save_audio_short"))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                    .disabled(!library.saveSessions || model.active)
+                    .disabled(!library.saveSessions || model.recordingLocked)
                     .accessibilityIdentifier("settings.saveAudio")
                     HStack {
                         Text(tr("audio_storage_usage"))

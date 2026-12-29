@@ -195,6 +195,9 @@ final class RawAudioTests: XCTestCase {
         XCTAssertTrue(mergedExport.isTemporary)
         XCTAssertTrue(mergedExport.url.lastPathComponent.hasSuffix(".m4a"))
 
+        let share = try await SessionAudioMerger.prepareFriendlyShareURL(for: singleSession, store: store)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: share.path))
+
         let mergedDurationMs = await SessionAudioMerger.durationMs(of: mergedExport.url)
         let expectedSum = seg0.durationMs + seg1.durationMs
         XCTAssertEqual(Double(mergedDurationMs), Double(expectedSum), accuracy: 300.0)
@@ -202,6 +205,9 @@ final class RawAudioTests: XCTestCase {
         let player = try AVAudioPlayer(contentsOf: mergedExport.url)
         XCTAssertTrue(player.prepareToPlay())
         XCTAssertGreaterThan(player.duration, 2.2)
+        try store.clearAllAudio()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: share.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mergedExport.url.path))
     }
 
     func testLowStorageDegradesWithoutBlocking() async throws {
@@ -277,13 +283,22 @@ final class RawAudioTests: XCTestCase {
         // 2. With saveAudio == false, no audio file is created for the new session.
         model.library.selectedID = nil
         model.library.saveAudio = false
+        XCTAssertTrue(model.canPlayHistory)
+        model.audioPlayer.load(session: saved, store: store)
+        XCTAssertTrue(model.audioPlayer.hasPlayableAudio)
         model.start(capture: capture)
+        XCTAssertFalse(model.canPlayHistory)
+        XCTAssertFalse(model.audioPlayer.hasPlayableAudio)
         let deadline2 = ContinuousClock.now.advanced(by: .seconds(3))
         while model.preparing, ContinuousClock.now < deadline2 {
             try await Task.sleep(for: .milliseconds(10))
         }
         let socket2 = try XCTUnwrap(sockets.last)
         socket2.onReady?()
+        model.library.selectedID = saved.id
+        model.audioPlayer.load(session: saved, store: store)
+        XCTAssertFalse(model.canPlayHistory)
+        XCTAssertFalse(model.audioPlayer.seekToRow(segment: 0, offsetMs: 0))
         model.ingestCapturedPCM(makeSinePCM(seconds: 0.5, frequency: 440))
         socket2.text("1", "Text only", "纯文字")
         model.stop()

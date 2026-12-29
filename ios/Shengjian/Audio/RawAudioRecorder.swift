@@ -31,7 +31,7 @@ enum ADTSStreamValidator {
                 let frameLen = (Int(base[offset + 3] & 0x03) << 11)
                     | (Int(base[offset + 4]) << 3)
                     | (Int(base[offset + 5] & 0xE0) >> 5)
-                guard frameLen >= headerLen, offset + frameLen <= count else { break }
+                guard frameLen > headerLen, offset + frameLen <= count else { break }
                 offset += frameLen
             }
         }
@@ -126,17 +126,11 @@ private final class ADTSAudioEncoder {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(sizeStatus))
         }
 
-        let fm = FileManager.default
-        if fm.fileExists(atPath: partURL.path) {
-            try? fm.removeItem(at: partURL)
-        }
-        guard fm.createFile(atPath: partURL.path, contents: nil) else {
-            AudioConverterDispose(converter)
-            throw CocoaError(.fileWriteUnknown)
-        }
-        SessionStore.applyAudioFileProtection(to: partURL)
         let handle: FileHandle
         do {
+            // A failed remux can leave the previous segment's only usable copy here.
+            try Data().write(to: partURL, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
+            SessionStore.applyAudioFileProtection(to: partURL)
             handle = try FileHandle(forWritingTo: partURL)
         } catch {
             AudioConverterDispose(converter)
@@ -396,6 +390,7 @@ final class RawAudioRecorder: @unchecked Sendable {
         let partURL = dir.appendingPathComponent("seg-\(segmentIndex).aac.part", isDirectory: false)
         buffer.withLock { state in
             state.active = true
+            state.draining = false
             state.chunks.removeAll(keepingCapacity: false)
             state.bufferedBytes = 0
             state.receivedAnyPCM = false
@@ -408,6 +403,8 @@ final class RawAudioRecorder: @unchecked Sendable {
             self.job = nil
             do {
                 _ = try self.store.ensureAudioDirectory(for: sessionID)
+                guard !FileManager.default.fileExists(atPath: finalURL.path),
+                      !SessionStore.isSymlink(finalURL) else { throw CocoaError(.fileWriteFileExists) }
                 let encoder = try ADTSAudioEncoder(partURL: partURL)
                 self.job = ActiveJob(
                     sessionID: sessionID,
@@ -523,6 +520,7 @@ final class RawAudioRecorder: @unchecked Sendable {
     func finish() async -> RecordedSegmentAudio? {
         buffer.withLock { state in
             state.active = false
+            state.receivedAnyPCM = false
         }
 
         let completedJob: ActiveJob? = await withCheckedContinuation { continuation in
@@ -538,7 +536,11 @@ final class RawAudioRecorder: @unchecked Sendable {
                 }
                 self.job = nil
                 if let encoder = current.encoder {
-                    _ = try? encoder.finish()
+                    do { _ = try encoder.finish() }
+                    catch {
+                        current.degraded = true
+                        self.notifyDegraded(.writeFailed)
+                    }
                     current.encoder = nil
                 }
                 continuation.resume(returning: current)
@@ -546,10 +548,12 @@ final class RawAudioRecorder: @unchecked Sendable {
         }
 
         guard let completedJob else { return nil }
-        defer { try? FileManager.default.removeItem(at: completedJob.partURL) }
 
         do {
             let durationMs = try await Self.remuxADTS(from: completedJob.partURL, to: completedJob.finalURL)
+            // A zero return means there was no intact frame. Thrown errors can be transient
+            // (e.g. disk full), so leave the only copy for startup recovery on those paths.
+            try? FileManager.default.removeItem(at: completedJob.partURL)
             guard durationMs > 0 else { return nil }
             let relativePath = SessionRecord.relativeAudioPath(
                 sessionID: completedJob.sessionID,
@@ -573,7 +577,7 @@ final class RawAudioRecorder: @unchecked Sendable {
     static func remuxADTS(from partURL: URL, to finalM4AURL: URL) async throws -> Int64 {
         let fm = FileManager.default
         guard fm.fileExists(atPath: partURL.path) else { return 0 }
-        let rawData = try Data(contentsOf: partURL)
+        let rawData = try Data(contentsOf: partURL, options: [.mappedIfSafe])
         let validBytes = ADTSStreamValidator.validPrefixLength(of: rawData)
         guard validBytes >= 7 else { return 0 }
 
@@ -597,12 +601,13 @@ final class RawAudioRecorder: @unchecked Sendable {
             try rawData.prefix(validBytes).write(to: stagedAAC, options: [.atomic])
         }
 
+        SessionStore.applyAudioFileProtection(to: stagedAAC)
         let asset = AVURLAsset(url: stagedAAC, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         try await SessionAudioMerger.exportPassthrough(asset: asset, to: tempM4A)
         SessionStore.applyAudioFileProtection(to: tempM4A)
 
         let durationMs = await SessionAudioMerger.durationMs(of: tempM4A)
-        guard durationMs > 0 else { return 0 }
+        guard durationMs > 0 else { throw SessionAudioError.noAudio }
 
         try SessionAudioMerger.atomicReplace(tempURL: tempM4A, destinationURL: finalM4AURL)
         return durationMs

@@ -44,7 +44,11 @@ def main():
             "xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-DDEBUG",
             "-module-cache-path", str(tmp / "modules"), "-o", str(binary),
             str(APP / "Localization.swift"), *sorted(map(str, (APP / "Engine").glob("*.swift"))),
-            str(HERE / "EngineSmoke.swift"),
+            *[str(APP / "History" / f"{name}.swift") for name in ("SessionRecord", "SessionExport", "SessionLibrary")],
+            *[str(APP / "Audio" / f"{name}.swift") for name in (
+                "RawAudioRecorder", "SessionAudioMerger", "SessionAudioRecovery", "SessionAudioTimeline",
+            )],
+            str(HERE / "EngineSmoke.swift"), str(HERE / "SessionSmoke.swift"),
         ], check=True)
         names = ["livetranslate", "gemini_live", "volc_ast", "soniox"]
         ports = [stack.enter_context(server(name, tmp)) for name in names]

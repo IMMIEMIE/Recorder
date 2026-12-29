@@ -96,6 +96,8 @@ final class RecorderModel {
 
     var active: Bool { preparing || state != .idle }
     var finishing: Bool { state == .finishing }
+    var recordingLocked: Bool { active || finalizingAudio || library.recordingID != nil || watchTalk.active }
+    var canPlayHistory: Bool { library.loaded && !recordingLocked && !usesWatch }
     var source: AudioSource { active ? currentSource : dialogue ? .microphone : options.source }
     var systemAvailable: Bool { audio.supportsSystemAudio }
     var readingOther: Bool { active && library.selectedID != library.recordingID }
@@ -143,8 +145,7 @@ final class RecorderModel {
         }
         audio.onPCM = { [weak self] data in
             guard let self else { return }
-            self.rawRecorder.append(data)
-            self.engine.append(data)
+            self.ingestCapturedPCM(data)
         }
         rawRecorder.onDegraded = { [weak self] reason in
             guard let self else { return }
@@ -155,6 +156,7 @@ final class RecorderModel {
                 self.message = tr("notice_audio_recording_failed")
             }
         }
+        audioPlayer.canPlay = { [weak self] in self?.canPlayHistory == true }
         audioPlayer.onWillPlay = { [weak self] in
             self?.stopPlayback()
         }
@@ -302,13 +304,16 @@ final class RecorderModel {
         do { saved = try config.credential() }
         catch { fault = error.localizedDescription; return }
         guard !saved.isEmpty else { navigate(.settings); return }
-        audioPlayer.stop()
+        audioPlayer.unload()
         audio.stop()
         currentSource = source
         preparing = true
         audio.dialogue = dialogue
         startTask = Task {
             do {
+                // Wait for startup recovery and any pending audio deletion before opening capture.
+                await library.waitForIO()
+                try Task.checkCancellation()
                 try await capture(currentSource, options.bluetooth, config.speechOutputActive)
                 guard !Task.isCancelled else { return }
                 preparing = false
@@ -335,7 +340,7 @@ final class RecorderModel {
         }
     }
 
-    /// Feeds synthetic 16 kHz mono PCM16 through the same non-blocking split used by live capture.
+    /// Shared 16 kHz mono PCM16 tap for microphone, system audio, mixed input and face-to-face sessions.
     func ingestCapturedPCM(_ pcm: Data) {
         rawRecorder.append(pcm)
         engine.append(pcm)

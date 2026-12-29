@@ -15,7 +15,8 @@ enum SessionAudioRecovery {
         var report = Report()
         let fm = FileManager.default
         let audioRoot = store.audioRoot
-        guard fm.fileExists(atPath: audioRoot.path),
+        try? store.clearAudioExports()
+        guard !SessionStore.isSymlink(audioRoot), fm.fileExists(atPath: audioRoot.path),
               let topItems = try? fm.contentsOfDirectory(atPath: audioRoot.path) else {
             return report
         }
@@ -28,7 +29,8 @@ enum SessionAudioRecovery {
             }
             guard SessionRecord.isValidID(name), !activeSessionIDs.contains(name) else { continue }
             var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: itemURL.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            guard fm.fileExists(atPath: itemURL.path, isDirectory: &isDir), isDir.boolValue,
+                  (try? store.ensureAudioDirectory(for: name)) != nil else { continue }
 
             let subReport = await processSessionDirectory(
                 sessionID: name,
@@ -50,6 +52,11 @@ enum SessionAudioRecovery {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(atPath: dirURL.path) else { return report }
 
+        let jsonURL = store.directory.appendingPathComponent(sessionID + ".json")
+        let loadedRecord = store.load(id: sessionID)
+        // Never alter audio if the session JSON is unreadable or requires a newer app.
+        if loadedRecord == nil && fm.fileExists(atPath: jsonURL.path) { return report }
+
         // 1. Clean stray temporary files from interrupted finalization.
         for name in entries where name.hasSuffix(".m4a.tmp") || name.hasSuffix(".tmp.m4a") || name.hasSuffix(".recover.aac") || name.hasSuffix(".tmp") {
             let url = dirURL.appendingPathComponent(name)
@@ -59,9 +66,10 @@ enum SessionAudioRecovery {
         // 2. Discover recoverable `.aac.part` streams and `.part` chunk directories.
         var recoverable: [(index: Int, url: URL, isDirectory: Bool)] = []
         for name in entries {
-            if let idx = parseSegmentIndex(name: name, suffix: ".aac.part") {
+            guard !SessionStore.isSymlink(dirURL.appendingPathComponent(name)) else { continue }
+            if let idx = SessionRecord.audioSegmentIndex(name, suffix: ".aac.part") {
                 recoverable.append((idx, dirURL.appendingPathComponent(name), false))
-            } else if let idx = parseSegmentIndex(name: name, suffix: ".part") {
+            } else if let idx = SessionRecord.audioSegmentIndex(name, suffix: ".part") {
                 let url = dirURL.appendingPathComponent(name)
                 var isDir: ObjCBool = false
                 if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
@@ -72,157 +80,110 @@ enum SessionAudioRecovery {
         recoverable.sort { $0.index < $1.index }
 
         var recoveredDurations: [Int: Int64] = [:]
+        var retryRequired = false
         for item in recoverable {
-            guard let finalURL = store.segmentAudioURL(for: sessionID, segment: item.index) else {
-                try? fm.removeItem(at: item.url)
-                continue
-            }
-            let durationMs: Int64
-            if item.isDirectory {
-                durationMs = await recoverChunkDirectory(from: item.url, to: finalURL)
-            } else {
-                durationMs = (try? await RawAudioRecorder.remuxADTS(from: item.url, to: finalURL)) ?? 0
-            }
-            try? fm.removeItem(at: item.url)
-            if durationMs > 0 {
-                recoveredDurations[item.index] = durationMs
-            } else {
-                report.cleanedOrphans += 1
-            }
-        }
-
-        // 3. Reconcile with `<sessionID>.json` (also catching finalized `seg-<idx>.m4a` left right before JSON write).
-        let jsonURL = store.directory.appendingPathComponent(sessionID + ".json")
-        let jsonExistsOnDisk = fm.fileExists(atPath: jsonURL.path)
-        let loadedRecord = store.load(id: sessionID)
-
-        // Do not touch audio belonging to a newer-version or unreadable JSON on disk.
-        if jsonExistsOnDisk && loadedRecord == nil {
-            return report
-        }
-
-        // Scan existing finalized `seg-<idx>.m4a` files that might be missing from JSON metadata.
-        let postEntries = (try? fm.contentsOfDirectory(atPath: dirURL.path)) ?? []
-        var finalizedFiles: [(index: Int, url: URL)] = []
-        for name in postEntries {
-            if let idx = parseSegmentIndex(name: name, suffix: ".m4a") {
-                finalizedFiles.append((idx, dirURL.appendingPathComponent(name)))
-            }
-        }
-        finalizedFiles.sort { $0.index < $1.index }
-
-        if var record = loadedRecord {
-            var changed = false
-            for (idx, url) in finalizedFiles {
-                let existingDuration: Int64
-                if let d = recoveredDurations[idx] {
-                    existingDuration = d
-                } else if record.segments.indices.contains(idx), record.segments[idx].hasValidAudio {
-                    continue
-                } else {
-                    existingDuration = await SessionAudioMerger.durationMs(of: url)
-                }
-                guard existingDuration > 0 else { continue }
-                let fallbackStart = record.segments.last?.endedAtMs
-                    ?? record.segments.last?.startedAtMs
-                    ?? record.updatedAtMs
-                while record.segments.count <= idx {
-                    record.segments.append(.init(
-                        startedAtMs: fallbackStart,
-                        endedAtMs: fallbackStart,
-                        targetLanguage: record.segments.last?.targetLanguage,
-                        mode: "live_translate"
-                    ))
-                }
-                record.segments[idx].audioFile = SessionRecord.relativeAudioPath(sessionID: sessionID, segmentIndex: idx)
-                record.segments[idx].audioDurationMs = existingDuration
-                record.segments[idx].audioMime = SessionRecord.Segment.audioMimeType
-                if record.segments[idx].endedAtMs == nil {
-                    record.segments[idx].endedAtMs = record.segments[idx].startedAtMs + existingDuration
-                }
-                changed = true
-            }
-            if changed {
-                let latestEnd = record.segments.compactMap(\.endedAtMs).max() ?? record.updatedAtMs
-                record.updatedAtMs = max(record.updatedAtMs, latestEnd)
-                if !record.titleEdited {
-                    record.title = SessionExport.defaultTitle(
-                        createdAtMs: record.createdAtMs,
-                        rows: record.rows,
-                        hasAudio: record.hasAudio
-                    )
-                }
-                if (try? store.save(record)) != nil {
-                    report.recoveredSessionIDs.insert(sessionID)
-                }
-            }
-        } else {
-            // JSON does not exist on disk: recover into a brand-new audio-only v1 session if audio exists.
-            var validAudio: [(index: Int, url: URL, durationMs: Int64)] = []
-            for (idx, url) in finalizedFiles {
-                let dur: Int64
-                if let known = recoveredDurations[idx] {
-                    dur = known
-                } else {
-                    dur = await SessionAudioMerger.durationMs(of: url)
-                }
-                if dur > 0 {
-                    validAudio.append((idx, url, dur))
-                } else {
-                    try? fm.removeItem(at: url)
-                    report.cleanedOrphans += 1
-                }
-            }
-            if let first = validAudio.first, let maxIdx = validAudio.map(\.index).max() {
-                let modDate = (try? fm.attributesOfItem(atPath: first.url.path)[.modificationDate] as? Date) ?? Date()
-                let endedBase = SessionRecord.nowMs(modDate)
-                let createdAtMs = max(0, endedBase - first.durationMs)
-                var segments: [SessionRecord.Segment] = []
-                var cursorStart = createdAtMs
-                let byIdx = Dictionary(uniqueKeysWithValues: validAudio.map { ($0.index, $0.durationMs) })
-                for idx in 0...maxIdx {
-                    if let dur = byIdx[idx] {
-                        let end = cursorStart + dur
-                        segments.append(.init(
-                            startedAtMs: cursorStart,
-                            endedAtMs: end,
-                            targetLanguage: nil,
-                            mode: "live_translate",
-                            audioFile: SessionRecord.relativeAudioPath(sessionID: sessionID, segmentIndex: idx),
-                            audioDurationMs: dur,
-                            audioMime: SessionRecord.Segment.audioMimeType
-                        ))
-                        cursorStart = end
+            guard let finalURL = store.segmentAudioURL(for: sessionID, segment: item.index),
+                  !SessionStore.isSymlink(finalURL) else { continue }
+            do {
+                // A kill between rename and unlink may leave both files. Prefer a playable final.
+                var duration = fm.fileExists(atPath: finalURL.path) ? await SessionAudioMerger.durationMs(of: finalURL) : 0
+                if duration <= 0 {
+                    if item.isDirectory {
+                        duration = try await recoverChunkDirectory(from: item.url, to: finalURL)
                     } else {
-                        segments.append(.init(
-                            startedAtMs: cursorStart,
-                            endedAtMs: cursorStart,
-                            targetLanguage: nil,
-                            mode: "live_translate"
-                        ))
+                        duration = try await RawAudioRecorder.remuxADTS(from: item.url, to: finalURL)
                     }
                 }
-                let updatedAtMs = segments.compactMap(\.endedAtMs).max() ?? createdAtMs
-                let title = SessionExport.defaultTitle(createdAtMs: createdAtMs, rows: [], hasAudio: true)
-                let record = SessionRecord(
-                    id: sessionID,
-                    title: title,
-                    titleEdited: false,
-                    createdAtMs: createdAtMs,
-                    updatedAtMs: updatedAtMs,
-                    segments: segments,
-                    rows: []
-                )
-                if (try? store.save(record)) != nil {
-                    report.recoveredSessionIDs.insert(sessionID)
-                }
-            } else {
-                // Orphan directory with no JSON and no recoverable audio.
-                if (try? fm.removeItem(at: dirURL)) != nil {
+                if duration > 0 {
+                    recoveredDurations[item.index] = duration
+                } else {
                     report.cleanedOrphans += 1
                 }
-                return report
+                try? fm.removeItem(at: item.url)
+            } catch {
+                // I/O errors and encoder availability can be transient. Retry on the next launch.
+                retryRequired = true
             }
+        }
+
+        // 3. A crash after atomic publication but before the JSON write only leaves the final file.
+        guard let postEntries = try? fm.contentsOfDirectory(atPath: dirURL.path) else { return report }
+        var record = loadedRecord
+        var changed = false
+        let indices = postEntries.compactMap { SessionRecord.audioSegmentIndex($0, suffix: ".m4a") }.sorted()
+        for idx in indices {
+            let path = SessionRecord.relativeAudioPath(sessionID: sessionID, segmentIndex: idx)
+            guard let url = store.resolveAudioURL(for: sessionID, relativePath: path) else { continue }
+            if recoveredDurations[idx] == nil, let record, record.segments.indices.contains(idx) {
+                let old = record.segments[idx]
+                if old.hasValidAudio && old.audioFile == path && old.audioMime == SessionRecord.Segment.audioMimeType
+                    && old.endedAtMs != nil { continue }
+            }
+            let duration: Int64
+            if let recovered = recoveredDurations[idx] {
+                duration = recovered
+            } else {
+                duration = await SessionAudioMerger.durationMs(of: url)
+            }
+            guard duration > 0 else {
+                if loadedRecord == nil {
+                    // A protected file or unavailable media service may become readable later.
+                    if isClearlyInvalidM4A(url) {
+                        try? fm.removeItem(at: url)
+                        report.cleanedOrphans += 1
+                    } else {
+                        retryRequired = true
+                    }
+                }
+                continue
+            }
+            SessionStore.applyAudioFileProtection(to: url)
+            if record == nil {
+                let modified = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date()
+                let start = max(0, SessionRecord.nowMs(modified) - duration)
+                record = SessionRecord(id: sessionID, title: "", createdAtMs: start, updatedAtMs: start)
+            }
+            guard var updated = record else { continue }
+            let fallback = updated.segments.last?.endedAtMs ?? updated.segments.last?.startedAtMs ?? updated.updatedAtMs
+            // Do not let a malformed filename allocate an unbounded array of synthetic segments.
+            guard idx <= updated.segments.count + 1024 else {
+                retryRequired = true
+                continue
+            }
+            while updated.segments.count <= idx {
+                updated.segments.append(.init(
+                    startedAtMs: fallback,
+                    endedAtMs: updated.segments.count == idx ? nil : fallback,
+                    targetLanguage: updated.segments.last?.targetLanguage,
+                    mode: "live_translate"
+                ))
+            }
+            var segment = updated.segments[idx]
+            segment.audioFile = path
+            segment.audioDurationMs = duration
+            segment.audioMime = SessionRecord.Segment.audioMimeType
+            if segment.endedAtMs == nil {
+                let end = segment.startedAtMs.addingReportingOverflow(duration)
+                guard !end.overflow else { continue }
+                segment.endedAtMs = end.partialValue
+            }
+            updated.segments[idx] = segment
+            updated.updatedAtMs = max(updated.updatedAtMs, segment.endedAtMs ?? updated.updatedAtMs)
+            record = updated
+            changed = true
+        }
+        if changed, var record {
+            if !record.titleEdited {
+                record.title = SessionExport.defaultTitle(
+                    createdAtMs: record.createdAtMs, rows: record.rows, hasAudio: record.hasAudio
+                )
+            }
+            if (try? store.save(record)) != nil {
+                report.recoveredSessionIDs.insert(sessionID)
+            }
+        } else if loadedRecord == nil && !retryRequired {
+            if (try? fm.removeItem(at: dirURL)) != nil { report.cleanedOrphans += 1 }
+            return report
         }
 
         // Remove empty directory if nothing remains.
@@ -232,33 +193,35 @@ enum SessionAudioRecovery {
         return report
     }
 
-    private static func recoverChunkDirectory(from partDir: URL, to finalURL: URL) async -> Int64 {
+    private static func recoverChunkDirectory(from partDir: URL, to finalURL: URL) async throws -> Int64 {
         let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: partDir.path) else { return 0 }
+        let names = try fm.contentsOfDirectory(atPath: partDir.path)
         let chunkURLs = names
             .filter { $0.hasSuffix(".m4a") }
             .sorted()
             .map { partDir.appendingPathComponent($0) }
         guard !chunkURLs.isEmpty else { return 0 }
         var validChunks: [URL] = []
-        for url in chunkURLs {
+        for url in chunkURLs where !SessionStore.isSymlink(url) {
             if await SessionAudioMerger.durationMs(of: url) > 0 {
                 validChunks.append(url)
+            } else if !isClearlyInvalidM4A(url) {
+                throw SessionAudioError.noAudio
             }
         }
         guard !validChunks.isEmpty else { return 0 }
-        do {
-            try await SessionAudioMerger.merge(urls: validChunks, to: finalURL)
-            return await SessionAudioMerger.durationMs(of: finalURL)
-        } catch {
-            return 0
-        }
+        try await SessionAudioMerger.merge(urls: validChunks, to: finalURL)
+        let duration = await SessionAudioMerger.durationMs(of: finalURL)
+        guard duration > 0 else { throw SessionAudioError.noAudio }
+        return duration
     }
 
-    private static func parseSegmentIndex(name: String, suffix: String) -> Int? {
-        guard name.hasPrefix("seg-"), name.hasSuffix(suffix) else { return nil }
-        let body = name.dropFirst(4).dropLast(suffix.count)
-        guard !body.isEmpty, body.allSatisfy(\.isASCII), let idx = Int(body), idx >= 0 else { return nil }
-        return idx
+    private static func isClearlyInvalidM4A(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        do {
+            let header = try handle.read(upToCount: 8) ?? Data()
+            return header.count < 8 || header.suffix(4) != Data("ftyp".utf8)
+        } catch { return false }
     }
 }

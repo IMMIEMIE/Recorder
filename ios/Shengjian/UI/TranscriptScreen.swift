@@ -10,8 +10,8 @@ struct TranscriptScreen: View {
     var body: some View {
         let rows = model.transcript
         let selected = model.library.selected
-        let showAudioPlayer = selected.map { $0.id != model.library.recordingID && $0.hasAudio } ?? false
-        let audioSyncKey = "\(selected?.id ?? "")|\(model.library.recordingID ?? "")|\(selected?.totalAudioDurationMs ?? 0)|\(selected?.segments.count ?? 0)"
+        let showAudioPlayer = model.canPlayHistory && selected?.hasAudio == true
+        let audioSyncKey = "\(showAudioPlayer)|\(selected?.id ?? "")|\(model.library.recordingID ?? "")|\(selected?.totalAudioDurationMs ?? 0)|\(selected?.segments.count ?? 0)"
         VStack(spacing: 0) {
             SessionBanner(model: model)
             if model.readingOther {
@@ -44,10 +44,13 @@ struct TranscriptScreen: View {
             } else {
                 FollowScroll(rows: rows, trimmed: model.active && !model.readingOther && model.engine.trimmed) { row in
                     let seekAction: (() -> Void)? = {
-                        guard showAudioPlayer,
+                        guard showAudioPlayer, model.audioPlayer.sessionID == selected?.id,
                               let loc = model.library.audioLocation(for: row),
                               model.audioPlayer.timeline.hasAudio(forSegment: loc.segment) else { return nil }
-                        return { model.audioPlayer.seekToRow(segment: loc.segment, offsetMs: loc.offsetMs) }
+                        return {
+                            guard model.audioPlayer.sessionID == selected?.id else { return }
+                            model.audioPlayer.seekToRow(segment: loc.segment, offsetMs: loc.offsetMs)
+                        }
                     }()
                     CaptionRow(row: row, date: model.library.startDate(for: row), onSeek: seekAction) { text in
                         UIPasteboard.general.string = text
@@ -77,7 +80,7 @@ struct TranscriptScreen: View {
                 model.audioPlayer.unload()
             }
         }
-        .onDisappear { model.audioPlayer.stop() }
+        .onDisappear { model.audioPlayer.unload() }
         .sheet(isPresented: $languageSheet) {
             NavigationStack {
                 List {
@@ -193,7 +196,7 @@ struct RecordButton: View {
         }
         .buttonStyle(.glassProminent)
         .tint(model.active ? .rose : .deepJade)
-        .disabled(model.finishing || model.testing)
+        .disabled(model.finishing || model.finalizingAudio || model.testing)
         .accessibilityLabel(tr(key))
         .accessibilityIdentifier("record.toggle")
         .sensoryFeedback(.impact(weight: .medium), trigger: model.active)

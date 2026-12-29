@@ -20,6 +20,10 @@ final class SessionAudioPlayer {
     var totalDurationMs: Int64 { timeline.totalDurationMs }
     var hasPlayableAudio: Bool { !timeline.isEmpty }
 
+    // Recheck at the point of use in case an old seek gesture or delegate callback arrives
+    // after a recording has started. Switching AVAudioSession categories would stop capture.
+    @ObservationIgnored var canPlay: () -> Bool = { true }
+
     /// Called right before playback activates so the app can stop conflicting speech output.
     @ObservationIgnored var onWillPlay: (() -> Void)?
 
@@ -31,28 +35,33 @@ final class SessionAudioPlayer {
     @ObservationIgnored private var delegateBridge: DelegateBridge?
 
     private final class DelegateBridge: NSObject, AVAudioPlayerDelegate {
-        let onFinish: @MainActor (Bool) -> Void
-        let onDecodeError: @MainActor () -> Void
+        let onFinish: @MainActor (ObjectIdentifier, Bool) -> Void
+        let onDecodeError: @MainActor (ObjectIdentifier) -> Void
 
-        init(onFinish: @escaping @MainActor (Bool) -> Void, onDecodeError: @escaping @MainActor () -> Void) {
+        init(onFinish: @escaping @MainActor (ObjectIdentifier, Bool) -> Void, onDecodeError: @escaping @MainActor (ObjectIdentifier) -> Void) {
             self.onFinish = onFinish
             self.onDecodeError = onDecodeError
         }
 
         nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-            Task { @MainActor in self.onFinish(flag) }
+            let id = ObjectIdentifier(player)
+            Task { @MainActor in self.onFinish(id, flag) }
         }
 
         nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-            Task { @MainActor in self.onDecodeError() }
+            let id = ObjectIdentifier(player)
+            Task { @MainActor in self.onDecodeError(id) }
         }
     }
 
     init() {
         delegateBridge = DelegateBridge(
-            onFinish: { [weak self] success in self?.handleSegmentFinished(successfully: success) },
-            onDecodeError: { [weak self] in
-                guard let self else { return }
+            onFinish: { [weak self] id, success in
+                guard let self, self.player.map(ObjectIdentifier.init) == id else { return }
+                self.handleSegmentFinished(successfully: success)
+            },
+            onDecodeError: { [weak self] id in
+                guard let self, self.player.map(ObjectIdentifier.init) == id else { return }
                 self.stop()
                 self.error = tr("audio_playback_failed")
             }
@@ -61,6 +70,7 @@ final class SessionAudioPlayer {
 
     /// Loads or refreshes the timeline for `session`. Preserves current playback if unchanged.
     func load(session: SessionRecord, store: SessionStore) {
+        guard canPlay() else { unload(); return }
         let nextTimeline = SessionAudioTimeline(session: session, store: store, checkFileExists: true)
         if sessionID == session.id && timeline == nextTimeline { return }
         stop()
@@ -80,13 +90,11 @@ final class SessionAudioPlayer {
     }
 
     func play() {
-        guard !timeline.isEmpty else { return }
+        guard canPlay(), !timeline.isEmpty else { return }
         error = nil
-        if currentTimeMs >= totalDurationMs {
+        if currentTimeMs >= totalDurationMs && player == nil {
             currentTimeMs = 0
             currentEntryIndex = 0
-            player?.stop()
-            player = nil
         }
         onWillPlay?()
         do {
@@ -125,7 +133,7 @@ final class SessionAudioPlayer {
     }
 
     func seek(toMs ms: Int64, autoPlay: Bool? = nil) {
-        guard !timeline.isEmpty else { return }
+        guard canPlay(), !timeline.isEmpty else { return }
         let clamped = min(max(0, ms), totalDurationMs)
         let shouldPlay = autoPlay ?? isPlaying
         guard let loc = timeline.location(forGlobalMs: clamped) else { return }
@@ -135,7 +143,7 @@ final class SessionAudioPlayer {
             if player == nil || loc.entryIndex != currentEntryIndex {
                 try preparePlayer(entryIndex: loc.entryIndex, localOffsetMs: loc.localOffsetMs)
             } else if let player {
-                player.currentTime = Double(loc.localOffsetMs) / 1000.0
+                player.currentTime = min(Double(loc.localOffsetMs) / 1000.0, max(0, player.duration - 0.01))
             }
             currentTimeMs = clamped
             if shouldPlay {
@@ -151,7 +159,7 @@ final class SessionAudioPlayer {
     /// Returns `false` if the row's segment has no playable audio.
     @discardableResult
     func seekToRow(segment: Int, offsetMs: Int64) -> Bool {
-        guard let targetMs = timeline.seekMs(forRowSegment: segment, offsetMs: offsetMs) else { return false }
+        guard canPlay(), let targetMs = timeline.seekMs(forRowSegment: segment, offsetMs: offsetMs) else { return false }
         seek(toMs: targetMs, autoPlay: true)
         return true
     }
@@ -200,7 +208,7 @@ final class SessionAudioPlayer {
 
     private func handleSegmentFinished(successfully: Bool) {
         guard isPlaying else { return }
-        guard successfully else {
+        guard canPlay(), successfully else {
             stop()
             return
         }

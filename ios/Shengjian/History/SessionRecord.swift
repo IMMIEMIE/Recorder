@@ -190,10 +190,20 @@ struct SessionRecord: Codable, Equatable, Identifiable {
         "audio/\(sessionID)/seg-\(segmentIndex).m4a"
     }
 
+    static func audioSegmentIndex(_ name: String, suffix: String) -> Int? {
+        guard name.hasPrefix("seg-"), name.hasSuffix(suffix),
+              let index = Int(name.dropFirst(4).dropLast(suffix.count)),
+              index >= 0, name == "seg-\(index)\(suffix)" else { return nil }
+        return index
+    }
+
     var hasAudio: Bool { segments.contains { $0.hasValidAudio } }
     var hasContent: Bool { rows.contains { $0.kind == .text } || hasAudio }
     var totalAudioDurationMs: Int64 {
-        segments.reduce(0) { $0 + ($1.hasValidAudio ? ($1.audioDurationMs ?? 0) : 0) }
+        segments.reduce(0) { total, segment in
+            guard segment.hasValidAudio, let ms = segment.audioDurationMs, ms <= Int64.max - total else { return total }
+            return total + ms
+        }
     }
 }
 
@@ -211,11 +221,39 @@ struct SessionStore: Sendable {
 
     var audioRoot: URL { directory.appendingPathComponent("audio", isDirectory: true) }
 
+    // Transferable may outlive the share sheet. Keep every copy or hard link scoped to its
+    // source ID so startup, single-session deletion and both bulk actions can revoke it.
+    var audioExportRoot: URL { directory.appendingPathComponent(".audio-exports", isDirectory: true) }
+
+    func createAudioExportDirectory(for id: String) throws -> URL {
+        guard SessionRecord.isValidID(id) else { throw SessionRecord.DecodeError.invalid("id") }
+        let parent = audioExportRoot.appendingPathComponent(id, isDirectory: true)
+        let folder = parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        for url in [directory, audioExportRoot, parent, folder] { try ensureDirectoryExcludedFromBackup(url) }
+        return folder
+    }
+
+    func clearAudioExports(id: String? = nil) throws {
+        guard !Self.isSymlink(audioExportRoot) else { throw SessionRecord.DecodeError.invalid("audio") }
+        var folder = audioExportRoot
+        if let id {
+            guard SessionRecord.isValidID(id) else { throw SessionRecord.DecodeError.invalid("id") }
+            folder = folder.appendingPathComponent(id, isDirectory: true)
+        }
+        do { try FileManager.default.removeItem(at: folder) }
+        catch CocoaError.fileNoSuchFile {}
+    }
+
+    static func isSymlink(_ url: URL) -> Bool {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
+    }
+
     private func url(for id: String) -> URL { directory.appendingPathComponent(id + ".json") }
 
     func audioDirectory(for id: String) -> URL? {
-        guard SessionRecord.isValidID(id) else { return nil }
-        return audioRoot.appendingPathComponent(id, isDirectory: true)
+        guard SessionRecord.isValidID(id), !Self.isSymlink(directory), !Self.isSymlink(audioRoot) else { return nil }
+        let folder = audioRoot.appendingPathComponent(id, isDirectory: true)
+        return Self.isSymlink(folder) ? nil : folder
     }
 
     func segmentAudioURL(for id: String, segment: Int) -> URL? {
@@ -236,25 +274,14 @@ struct SessionStore: Sendable {
               components[0] == "audio",
               components[1] == Substring(id) else { return nil }
         let fileName = String(components[2])
-        guard !fileName.isEmpty, fileName != ".", fileName != ".." else { return nil }
-
-        let base = directory.standardizedFileURL.resolvingSymlinksInPath()
-        let expectedDir = base
-            .appendingPathComponent("audio", isDirectory: true)
-            .appendingPathComponent(id, isDirectory: true)
-            .standardizedFileURL
-        let candidate = expectedDir.appendingPathComponent(fileName, isDirectory: false).standardizedFileURL
-        guard candidate.deletingLastPathComponent().path == expectedDir.path,
-              candidate.path.hasPrefix(expectedDir.path + "/") else { return nil }
-        if FileManager.default.fileExists(atPath: candidate.path) {
-            let resolvedDir = expectedDir.resolvingSymlinksInPath().path
-            let resolvedCandidate = candidate.resolvingSymlinksInPath().path
-            guard resolvedCandidate.hasPrefix(resolvedDir + "/") else { return nil }
-        }
+        guard let index = SessionRecord.audioSegmentIndex(fileName, suffix: ".m4a"),
+              let candidate = segmentAudioURL(for: id, segment: index),
+              !Self.isSymlink(candidate) else { return nil }
         return candidate
     }
 
     func ensureDirectoryExcludedFromBackup(_ folderURL: URL) throws {
+        guard !Self.isSymlink(folderURL) else { throw SessionRecord.DecodeError.invalid("directory") }
         var folder = folderURL
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var values = URLResourceValues()
@@ -307,17 +334,20 @@ struct SessionStore: Sendable {
 
     func delete(id: String) throws {
         guard SessionRecord.isValidID(id) else { return }
-        do { try FileManager.default.removeItem(at: url(for: id)) }
-        catch CocoaError.fileNoSuchFile {}
-        if let audioDir = audioDirectory(for: id) {
-            do { try FileManager.default.removeItem(at: audioDir) }
+        try clearAudioExports(id: id)
+        // Remove audio first. A crash after deleting only the JSON would resurrect an audio-only session.
+        if !Self.isSymlink(audioRoot) {
+            do { try FileManager.default.removeItem(at: audioRoot.appendingPathComponent(id, isDirectory: true)) }
             catch CocoaError.fileNoSuchFile {}
         }
+        do { try FileManager.default.removeItem(at: url(for: id)) }
+        catch CocoaError.fileNoSuchFile {}
     }
 
     /// Removes every session file, including ones this version cannot read, along with all local audio.
     func deleteAll() throws {
         let fm = FileManager.default
+        try clearAudioExports()
         if fm.fileExists(atPath: audioRoot.path) {
             do { try fm.removeItem(at: audioRoot) }
             catch CocoaError.fileNoSuchFile {}
@@ -333,7 +363,7 @@ struct SessionStore: Sendable {
     /// Total bytes occupied by files under `sessions/audio/`.
     func totalAudioBytes() -> Int64 {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: audioRoot.path),
+        guard !Self.isSymlink(audioRoot), fm.fileExists(atPath: audioRoot.path),
               let enumerator = fm.enumerator(
                 at: audioRoot,
                 includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
@@ -354,6 +384,7 @@ struct SessionStore: Sendable {
     @discardableResult
     func clearAllAudio() throws -> Set<String> {
         let fm = FileManager.default
+        try clearAudioExports()
         if fm.fileExists(atPath: audioRoot.path) {
             do { try fm.removeItem(at: audioRoot) }
             catch CocoaError.fileNoSuchFile {}
