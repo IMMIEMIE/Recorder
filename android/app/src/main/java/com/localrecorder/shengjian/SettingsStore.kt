@@ -14,6 +14,8 @@ data class AppOptions(
     val bluetoothMicrophone: Boolean = false,
     /** Finalized transcripts are saved under filesDir/sessions (docs/SESSIONS.md); off = memory only. */
     val saveSessions: Boolean = true,
+    /** Raw 16 kHz mono AAC-LC audio saved under filesDir/sessions/audio (docs/SESSIONS.md #88). */
+    val saveAudio: Boolean = true,
     val audioSourceMode: AudioSourceMode = AudioSourceMode.MICROPHONE,
     val floatingSubtitle: Boolean = false,
     /** True once the user explicitly toggled floating subtitles on or off (prevents re-enabling after opt-out). */
@@ -63,6 +65,7 @@ class SettingsStore(context: Context) {
             autoReconnect = json.optBoolean("autoReconnect", true),
             bluetoothMicrophone = json.optBoolean("bluetoothMicrophone", false),
             saveSessions = json.optBoolean("saveSessions", true),
+            saveAudio = json.optBoolean("saveAudio", true),
             audioSourceMode = AudioSourceMode.of(json.optString("audioSourceMode", AudioSourceMode.MICROPHONE.id)),
             floatingSubtitle = json.optBoolean("floatingSubtitle", false),
             floatingSubtitleUserSet = json.optBoolean("floatingSubtitleUserSet", false),
@@ -79,6 +82,7 @@ class SettingsStore(context: Context) {
             .put("autoReconnect", options.autoReconnect)
             .put("bluetoothMicrophone", options.bluetoothMicrophone)
             .put("saveSessions", options.saveSessions)
+            .put("saveAudio", options.saveAudio)
             .put("audioSourceMode", options.audioSourceMode.id)
             .put("floatingSubtitle", options.floatingSubtitle)
             .put("floatingSubtitleUserSet", options.floatingSubtitleUserSet)

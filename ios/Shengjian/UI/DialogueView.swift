@@ -99,10 +99,11 @@ private struct DialoguePane: View {
                         Text(row.source).padding(10).background(Color.sage.opacity(0.7), in: .rect(cornerRadius: 16))
                             .frame(maxWidth: .infinity, alignment: .trailing).textSelection(.enabled)
                     } else if row.speaker == "unknown" {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(tr("dialogue_unknown")).font(.caption).foregroundStyle(.secondary)
-                            Text(row.source).textSelection(.enabled)
-                        }
+                        let display = unknownContent(for: row)
+                        Text(display.text)
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(display.streamingPlaceholder ? .secondary : .primary)
+                            .textSelection(.enabled)
                     } else {
                         Text(row.translation.isEmpty ? tr("dialogue_translating_partner") : row.translation)
                             .font(.title2.weight(.semibold)).textSelection(.enabled)
@@ -110,5 +111,27 @@ private struct DialoguePane: View {
                 }
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func unknownContent(for row: LiveRow) -> (text: String, streamingPlaceholder: Bool) {
+        let a = row.translationA.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = row.translationB.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTranslation = seat == "A" ? a : b
+        let rawDone = seat == "A" ? row.translationADone : row.translationBDone
+        let historyFallback = a.isEmpty && b.isEmpty && row.targetLanguage == language
+            ? row.translation.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let translated = rawTranslation.isEmpty ? historyFallback : rawTranslation
+        if !translated.isEmpty {
+            return (translated, false)
+        }
+        let done = rawDone || (a.isEmpty && b.isEmpty && row.translationDone)
+        if done {
+            let fallback = row.source.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (fallback.isEmpty ? tr("dialogue_translating_partner") : fallback, fallback.isEmpty)
+        }
+        if !row.source.isEmpty {
+            return (row.source, true)
+        }
+        return (tr("dialogue_translating_partner"), true)
     }
 }

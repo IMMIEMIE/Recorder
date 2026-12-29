@@ -590,9 +590,10 @@ final class GeminiLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
         if turnOpen {
             let segmentID = "turn-\(turnIndex)"
             if !sourceText.isEmpty || !translationText.isEmpty {
-                emitCurrentTurnUpdate(done: true)
+                // An interrupted turn remains visible, but cannot enter history or release buffered speech.
+                emitCurrentTurnUpdate(done: finalizedByTurnComplete, incomplete: !finalizedByTurnComplete)
             }
-            if audioEnabled {
+            if audioEnabled && finalizedByTurnComplete {
                 if pcmTailByte != nil {
                     pcmTailByte = nil
                     replayRejected = true
@@ -636,7 +637,7 @@ final class GeminiLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
         replayRejected = false
     }
 
-    private func emitCurrentTurnUpdate(done: Bool) {
+    private func emitCurrentTurnUpdate(done: Bool, incomplete: Bool = false) {
         guard !sourceText.isEmpty || !translationText.isEmpty else { return }
         revision += 1
         let update = LiveTranslationUpdate(
@@ -648,7 +649,7 @@ final class GeminiLiveSession: NSObject, LiveTranslationSession, URLSessionWebSo
             revision: revision,
             sourceDone: done,
             translationDone: done,
-            committed: done
+            committed: done, incomplete: incomplete
         )
         emit(.update(update))
     }

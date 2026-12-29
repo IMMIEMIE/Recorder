@@ -222,6 +222,7 @@ internal class GeminiLiveTurnDecoder(private val audioOutput: Boolean) {
 
     fun decode(content: JSONObject, currentAudioMs: Int): DecodeResult {
         val out = mutableListOf<LiveSessionEvent>()
+        val interrupted = content.optBoolean("interrupted", false)
         val inputText = content.optJSONObject("inputTranscription")?.optStringOrNull("text")
         val outputText = content.optJSONObject("outputTranscription")?.optStringOrNull("text")
         val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
@@ -273,7 +274,7 @@ internal class GeminiLiveTurnDecoder(private val audioOutput: Boolean) {
                 val inlineData = part.optJSONObject("inlineData")
                 val mimeType = inlineData?.optStringOrNull("mimeType")
                 if (inlineData != null && GeminiLiveAdapter.isAudioPcmMimeType(mimeType)) {
-                    if (audioOutput) {
+                    if (audioOutput && !interrupted) {
                         val bytes = if (GeminiLiveAdapter.isSupportedOutputAudioPcmMimeType(mimeType)) {
                             inlineData.optStringOrNull("data")?.let {
                                 try { Base64.getDecoder().decode(it) } catch (_: IllegalArgumentException) { null }
@@ -292,33 +293,30 @@ internal class GeminiLiveTurnDecoder(private val audioOutput: Boolean) {
             }
         }
 
-        val interrupted = content.optBoolean("interrupted", false)
         val turnComplete = content.optBoolean("turnComplete", false)
-        if (interrupted || turnComplete) {
-            if (turnOpen) {
-                finalizeCurrentTurn(out, currentAudioMs)
-            }
-            if (turnComplete) {
-                completedTurns++
-            }
+        if (turnOpen && (interrupted || turnComplete)) {
+            endCurrentTurn(out, currentAudioMs, completed = turnComplete && !interrupted)
         }
+        if (turnComplete && !interrupted) completedTurns++
         return DecodeResult(out, turnComplete = turnComplete, interrupted = interrupted)
     }
 
-    fun finalizeOpenTurn(currentAudioMs: Int): List<LiveSessionEvent> {
-        if (!turnOpen) return emptyList()
+    /** A clean WebSocket close is not a Gemini turnComplete acknowledgement. */
+    fun discardOpenTurn(currentAudioMs: Int): List<LiveSessionEvent> {
         val out = mutableListOf<LiveSessionEvent>()
-        finalizeCurrentTurn(out, currentAudioMs)
+        if (turnOpen) endCurrentTurn(out, currentAudioMs, completed = false)
         return out
     }
 
-    private fun finalizeCurrentTurn(out: MutableList<LiveSessionEvent>, currentAudioMs: Int) {
+    private fun endCurrentTurn(out: MutableList<LiveSessionEvent>, currentAudioMs: Int, completed: Boolean) {
         val sourceId = currentSourceId()
         val outputId = currentOutputId()
-        out += LiveSessionEvent.Text(sourceId, sourceText.toString(), source = true, final = true, eventID = nextEventId())
-        out += LiveSessionEvent.Text(outputId, translationText.toString(), source = false, final = true, eventID = nextEventId())
+        if (completed) {
+            out += LiveSessionEvent.Text(sourceId, sourceText.toString(), source = true, final = true, eventID = nextEventId())
+            out += LiveSessionEvent.Text(outputId, translationText.toString(), source = false, final = true, eventID = nextEventId())
+        }
         if (audioOutput) {
-            out += LiveSessionEvent.Audio(outputId, null, final = true, eventID = nextEventId())
+            out += LiveSessionEvent.Audio(outputId, null, final = true, eventID = nextEventId(), discarded = !completed)
         }
         out += LiveSessionEvent.SpeechEnd(currentAudioMs, nextEventId(), sourceId)
         turnOpen = false

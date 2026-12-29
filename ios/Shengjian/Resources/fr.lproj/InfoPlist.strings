@@ -1,5 +1,5 @@
 "CFBundleDisplayName" = "Shengjian";
-"NSMicrophoneUsageDescription" = "La traduction vocale envoie le son au service choisi. Pour les conversations avec l’Apple Watch, vous pouvez aussi traduire sur l’iPhone hors ligne. L’app ne conserve pas les enregistrements.";
+"NSMicrophoneUsageDescription" = "La traduction vocale envoie le son au service choisi. Par défaut, l’audio d’origine est conservé uniquement dans l’espace privé de l’app sur cet appareil pour la lecture, sans envoi ni sauvegarde, et peut être désactivé ou effacé dans Réglages. Les conversations avec l’Apple Watch peuvent être traduites sur l’iPhone sans enregistrer l’audio.";
 "NSScreenCaptureUsageDescription" = "Seul le son autorisé est envoyé au service de traduction. Aucune image n’est conservée ni envoyée.";
 "NSCameraUsageDescription" = "Photographiez le texte à traduire pour le reconnaître sur cet appareil.";
 "NSPhotoLibraryAddUsageDescription" = "Ajoutez à votre photothèque les images traduites que vous choisissez d’enregistrer.";

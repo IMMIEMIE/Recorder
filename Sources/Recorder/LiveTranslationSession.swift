@@ -100,7 +100,7 @@ final class QwenLiveTranslationSession: LiveTranslationSession {
                 self.revision += 1
                 self.onEvent?(.update(.init(segmentID: "unmatched:" + id, startSample: 0, endSample: 0,
                     source: nil, translation: part.text, revision: self.revision, sourceDone: true,
-                    translationDone: true, committed: false, incomplete: true)))
+                    translationDone: part.done, committed: false, incomplete: true)))
             }
             var error = message
             if error == nil, self.playback.hasIncompleteSample { error = "末段译音数据不完整，已有字幕已保留" }

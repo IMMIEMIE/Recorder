@@ -73,8 +73,35 @@ struct SettingsView: View {
                         }
                     }
                     Toggle(tr("save_history"), isOn: $library.saveSessions)
+                        .disabled(model.recordingLocked)
+                    Toggle(isOn: $library.saveAudio) {
+                        VStack(alignment: .leading) {
+                            Text(tr("save_audio"))
+                            Text(tr(!library.saveSessions ? "save_audio_requires_history" :
+                                    model.recordingLocked ? "save_audio_recording_locked" : "save_audio_short"))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(!library.saveSessions || model.recordingLocked)
+                    .accessibilityIdentifier("settings.saveAudio")
+                    HStack {
+                        Text(tr("audio_storage_usage"))
+                        Spacer()
+                        Text(ByteCountFormatter.string(fromByteCount: library.audioStorageBytes, countStyle: .file))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .accessibilityIdentifier("settings.audioStorage")
+                    ClearAudioButton(library: library) {
+                        model.audioPlayer.stop()
+                    }
                 } header: { Text(tr("network_and_history")) }
-                footer: { Text(tr("history_brief")) }
+                footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(tr("history_brief"))
+                        Text(tr("audio_watch_note"))
+                    }
+                }
             }.disabled(model.finishing || model.testing || model.preparing)
             Section {
                 Picker(tr("interface_language"), selection: $language) {
@@ -86,7 +113,9 @@ struct SettingsView: View {
                 } label: {
                     Label(tr("error_log_title"), systemImage: "stethoscope")
                 }
-                ClearSessionsButton(library: library)
+                ClearSessionsButton(library: library) {
+                    model.audioPlayer.stop()
+                }
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(tr("version_footer") + " · " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
@@ -102,6 +131,7 @@ struct SettingsView: View {
                 Button(tr("ok")) { dismissKeyboard() }
             }
         }
+        .onAppear { library.refreshAudioStorage() }
         .onChange(of: language) { _, _ in model.dismiss() }
     }
 }

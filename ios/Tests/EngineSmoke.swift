@@ -134,6 +134,11 @@ struct EngineSmoke {
         let ports = CommandLine.arguments.dropFirst().compactMap { UInt16($0) }
         guard ports.count == providers.count else { exit(2) }
         var failed = false
+        do { try await sessionSmoke() }
+        catch {
+            print("FAIL iOS sessions: \(error)")
+            failed = true
+        }
         for ((profile, key), port) in zip(providers, ports) {
             do { try await run(profile, port: port, key: key) }
             catch {

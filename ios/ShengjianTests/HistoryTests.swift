@@ -109,6 +109,17 @@ final class HistoryTests: XCTestCase {
         await library.waitForIO()
         XCTAssertTrue(store.list().isEmpty)
         XCTAssertEqual(library.selected?.rows.first?.source, "private")
+        library.begin(targetLanguage: "en")
+        XCTAssertFalse(library.shouldRecordAudio)
+        library.finish()
+        library.selectedID = nil
+        library.begin(targetLanguage: "en")
+        XCTAssertTrue(library.shouldRecordAudio)
+        library.update(rows: [.init(id: "gap", startMs: 0, marker: "interrupted")])
+        library.finish()
+        XCTAssertNil(library.selected)
+        await library.waitForIO()
+        XCTAssertTrue(store.list().isEmpty)
     }
 
     func testMarkdownAndDialogueExport() throws {
@@ -156,5 +167,247 @@ final class HistoryTests: XCTestCase {
         XCTAssertEqual(logs.readEntriesNow().count, 1)
         now.addTimeInterval(86400)
         XCTAssertTrue(logs.readEntriesNow().isEmpty)
+    }
+
+    func testSegmentAudioFieldsCompatibilityAndAudioFileName() throws {
+        let stamp: Int64 = 1_795_413_900_000
+        let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let id = SessionRecord.newID()
+
+        // Legacy v1 segment without audio fields omits them on encode and decodes cleanly.
+        let legacy = SessionRecord(
+            id: id, title: "周会：Q4 *计划* #1 / 草稿?", titleEdited: true,
+            createdAtMs: stamp, updatedAtMs: stamp,
+            segments: [.init(startedAtMs: stamp, endedAtMs: stamp + 5000, targetLanguage: "zh", mode: "live_translate")],
+            rows: [.init(segment: 0, offsetMs: 100, source: "Hello", translation: "你好")]
+        )
+        let legacyJSON = String(decoding: try legacy.encoded(), as: UTF8.self)
+        XCTAssertFalse(legacyJSON.contains("audio_file"))
+        XCTAssertFalse(legacyJSON.contains("audio_duration_ms"))
+        XCTAssertFalse(legacyJSON.contains("audio_mime"))
+        XCTAssertFalse(legacy.hasAudio)
+        XCTAssertEqual(legacy.totalAudioDurationMs, 0)
+        XCTAssertEqual(SessionExport.audioFileName(legacy, zone: zone), "声笺 2026-11-23 14-05 周会：Q4 _计划_ #1 _ 草稿_.m4a")
+
+        var blankTitle = legacy
+        blankTitle.title = "   "
+        XCTAssertEqual(SessionExport.audioFileName(blankTitle, zone: zone), "声笺 2026-11-23 14-05.m4a")
+
+        // Segment with audio metadata round-trips and updates computed properties.
+        let withAudio = SessionRecord(
+            id: id,
+            title: SessionExport.defaultTitle(createdAtMs: stamp, rows: [], hasAudio: true, zone: zone),
+            createdAtMs: stamp,
+            updatedAtMs: stamp + 12_345,
+            segments: [
+                .init(
+                    startedAtMs: stamp,
+                    endedAtMs: stamp + 12_345,
+                    targetLanguage: "zh",
+                    mode: "live_translate",
+                    audioFile: SessionRecord.relativeAudioPath(sessionID: id, segmentIndex: 0),
+                    audioDurationMs: 12_345,
+                    audioMime: SessionRecord.Segment.audioMimeType
+                )
+            ],
+            rows: []
+        )
+        XCTAssertEqual(withAudio.title, "11-23 14:05 录音会话")
+        XCTAssertEqual(SessionExport.defaultTitle(createdAtMs: stamp, rows: [], zone: zone), "11-23 14:05 新会话")
+        XCTAssertTrue(withAudio.hasAudio)
+        XCTAssertTrue(withAudio.hasContent)
+        XCTAssertEqual(withAudio.totalAudioDurationMs, 12_345)
+
+        let encoded = try withAudio.encoded()
+        let jsonString = String(decoding: encoded, as: UTF8.self)
+        XCTAssertTrue(jsonString.contains("\"audio_file\""))
+        XCTAssertTrue(jsonString.contains("\"audio_duration_ms\" : 12345"))
+        XCTAssertTrue(jsonString.contains("\"audio_mime\" : \"audio/mp4\""))
+        XCTAssertEqual(try SessionRecord.decode(encoded), withAudio)
+    }
+
+    func testResolveAudioURLRejectsPathTraversalAndForeignSessions() throws {
+        let id = SessionRecord.newID()
+        let otherID = SessionRecord.newID()
+        let validPath = "audio/\(id)/seg-0.m4a"
+        let resolved = try XCTUnwrap(store.resolveAudioURL(for: id, relativePath: validPath))
+        XCTAssertEqual(resolved.lastPathComponent, "seg-0.m4a")
+
+        let attacks = [
+            "",
+            "../\(id).json",
+            "audio/\(id)/../\(otherID)/seg-0.m4a",
+            "audio/\(otherID)/seg-0.m4a",
+            "audio/\(id)/sub/seg-0.m4a",
+            "audio/\(id)/..",
+            "audio/\(id)/.",
+            "/etc/passwd",
+            "audio/\(id)\\seg-0.m4a",
+            "seg-0.m4a",
+        ]
+        for bad in attacks {
+            XCTAssertNil(store.resolveAudioURL(for: id, relativePath: bad), "Should reject \(bad)")
+        }
+        XCTAssertNil(store.resolveAudioURL(for: "../bad", relativePath: validPath))
+
+        // Symlink pointing outside sessions/audio/<id>/ must also be rejected.
+        let audioDir = try store.ensureAudioDirectory(for: id)
+        let outsideFile = directory.appendingPathComponent("secret.txt")
+        try Data("secret".utf8).write(to: outsideFile)
+        let symlink = audioDir.appendingPathComponent("escape.m4a")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: outsideFile)
+        XCTAssertNil(store.resolveAudioURL(for: id, relativePath: "audio/\(id)/escape.m4a"))
+        let linkedDir = try XCTUnwrap(store.audioDirectory(for: otherID))
+        try FileManager.default.createSymbolicLink(at: linkedDir, withDestinationURL: audioDir)
+        XCTAssertNil(store.resolveAudioURL(for: otherID, relativePath: "audio/\(otherID)/seg-0.m4a"))
+        XCTAssertThrowsError(try store.ensureAudioDirectory(for: otherID))
+    }
+
+    func testAudioTimelineMultiSegmentSeekAndMapping() throws {
+        let id = SessionRecord.newID()
+        let audioDir = try store.ensureAudioDirectory(for: id)
+        let seg1URL = audioDir.appendingPathComponent("seg-1.m4a")
+        let seg3URL = audioDir.appendingPathComponent("seg-3.m4a")
+        try Data("a".utf8).write(to: seg1URL)
+        try Data("b".utf8).write(to: seg3URL)
+
+        let record = SessionRecord(
+            id: id, title: "Multi", createdAtMs: 1_000, updatedAtMs: 50_000,
+            segments: [
+                .init(startedAtMs: 1_000, endedAtMs: 5_000, targetLanguage: "en", mode: "live_translate"),
+                .init(startedAtMs: 10_000, endedAtMs: 20_000, targetLanguage: "en", mode: "live_translate",
+                      audioFile: "audio/\(id)/seg-1.m4a", audioDurationMs: 10_000, audioMime: "audio/mp4"),
+                .init(startedAtMs: 25_000, endedAtMs: 30_000, targetLanguage: "en", mode: "live_translate"),
+                .init(startedAtMs: 35_000, endedAtMs: 40_000, targetLanguage: "en", mode: "live_translate",
+                      audioFile: "audio/\(id)/seg-3.m4a", audioDurationMs: 5_000, audioMime: "audio/mp4"),
+            ],
+            rows: []
+        )
+
+        let timeline = SessionAudioTimeline(session: record, store: store, checkFileExists: true)
+        XCTAssertEqual(timeline.entries.count, 2)
+        XCTAssertEqual(timeline.totalDurationMs, 15_000)
+        XCTAssertFalse(timeline.hasAudio(forSegment: 0))
+        XCTAssertTrue(timeline.hasAudio(forSegment: 1))
+        XCTAssertFalse(timeline.hasAudio(forSegment: 2))
+        XCTAssertTrue(timeline.hasAudio(forSegment: 3))
+
+        XCTAssertNil(timeline.seekMs(forRowSegment: 0, offsetMs: 1_000))
+        XCTAssertEqual(timeline.seekMs(forRowSegment: 1, offsetMs: 3_500), 3_500)
+        XCTAssertEqual(timeline.seekMs(forRowSegment: 3, offsetMs: 2_000), 12_000)
+        XCTAssertEqual(timeline.seekMs(forRowSegment: 3, offsetMs: -250), 10_000)
+        XCTAssertEqual(timeline.seekMs(forRowSegment: 3, offsetMs: 99_000), 15_000)
+
+        let loc0 = try XCTUnwrap(timeline.location(forGlobalMs: 4_200))
+        XCTAssertEqual(loc0.entryIndex, 0)
+        XCTAssertEqual(loc0.localOffsetMs, 4_200)
+        let loc1 = try XCTUnwrap(timeline.location(forGlobalMs: 12_500))
+        XCTAssertEqual(loc1.entryIndex, 1)
+        XCTAssertEqual(loc1.localOffsetMs, 2_500)
+        XCTAssertEqual(SessionAudioTimeline.formatTime(ms: 65_000), "1:05")
+        XCTAssertEqual(SessionAudioTimeline.formatTime(ms: 3_661_000), "1:01:01")
+    }
+
+    @MainActor
+    func testAudioOnlySessionRetentionAndClearAllAudio() async throws {
+        let library = SessionLibrary(store: store, defaults: defaults)
+        await library.waitForIO()
+        XCTAssertTrue(library.saveAudio)
+        XCTAssertTrue(library.shouldRecordAudio)
+
+        library.saveSessions = false
+        XCTAssertFalse(library.shouldRecordAudio)
+        library.saveSessions = true
+        XCTAssertTrue(library.shouldRecordAudio)
+
+        // 1. Audio-only session (no text rows) must be retained with "录音会话" default title.
+        library.begin(targetLanguage: "en")
+        let audioOnlyID = try XCTUnwrap(library.recordingID)
+        let audioOnlyDir = try store.ensureAudioDirectory(for: audioOnlyID)
+        let audioOnlyFile = audioOnlyDir.appendingPathComponent("seg-0.m4a")
+        try Data(repeating: 0xAA, count: 4096).write(to: audioOnlyFile)
+        library.finish(segmentAudio: RecordedSegmentAudio(
+            relativePath: SessionRecord.relativeAudioPath(sessionID: audioOnlyID, segmentIndex: 0),
+            durationMs: 4_200,
+            mimeType: SessionRecord.Segment.audioMimeType
+        ))
+        await library.waitForIO()
+
+        let loadedAudioOnly = try XCTUnwrap(store.load(id: audioOnlyID))
+        XCTAssertTrue(loadedAudioOnly.rows.isEmpty)
+        XCTAssertTrue(loadedAudioOnly.hasAudio)
+        XCTAssertTrue(loadedAudioOnly.hasContent)
+        XCTAssertTrue(loadedAudioOnly.title.hasSuffix(" 录音会话"))
+        XCTAssertEqual(loadedAudioOnly.segments.first?.audioDurationMs, 4_200)
+
+        // 2. Text + audio session keeps text when clearAllAudio() runs, while audio-only session is removed.
+        library.selectedID = nil
+        library.begin(targetLanguage: "zh")
+        let textAudioID = try XCTUnwrap(library.recordingID)
+        library.update(rows: [.init(id: "r1", startMs: 500, source: "Keep this transcript", translation: "保留此文字", sourceDone: true, translationDone: true)])
+        let textAudioDir = try store.ensureAudioDirectory(for: textAudioID)
+        try Data(repeating: 0xBB, count: 2048).write(to: textAudioDir.appendingPathComponent("seg-0.m4a"))
+        library.finish(segmentAudio: RecordedSegmentAudio(
+            relativePath: SessionRecord.relativeAudioPath(sessionID: textAudioID, segmentIndex: 0),
+            durationMs: 3_000,
+            mimeType: SessionRecord.Segment.audioMimeType
+        ))
+        await library.waitForIO()
+
+        XCTAssertEqual(store.totalAudioBytes(), 6144)
+        XCTAssertEqual(library.audioStorageBytes, 6144)
+
+        library.clearAllAudio()
+        await library.waitForIO()
+
+        XCTAssertEqual(store.totalAudioBytes(), 0)
+        XCTAssertEqual(library.audioStorageBytes, 0)
+        XCTAssertNil(store.load(id: audioOnlyID), "Audio-only session must be removed when audio is cleared")
+        let remaining = try XCTUnwrap(store.load(id: textAudioID))
+        XCTAssertFalse(remaining.hasAudio)
+        XCTAssertEqual(remaining.rows.map(\.source), ["Keep this transcript"])
+        XCTAssertNil(remaining.segments.first?.audioFile)
+        XCTAssertNil(remaining.segments.first?.audioDurationMs)
+        XCTAssertNil(remaining.segments.first?.audioMime)
+    }
+
+    @MainActor
+    func testDeleteSessionAndDeleteAllRemoveAudioFiles() async throws {
+        let library = SessionLibrary(store: store, defaults: defaults)
+        await library.waitForIO()
+
+        library.begin(targetLanguage: "en")
+        let id1 = try XCTUnwrap(library.recordingID)
+        let dir1 = try store.ensureAudioDirectory(for: id1)
+        try Data(repeating: 1, count: 1024).write(to: dir1.appendingPathComponent("seg-0.m4a"))
+        library.finish(segmentAudio: RecordedSegmentAudio(
+            relativePath: SessionRecord.relativeAudioPath(sessionID: id1, segmentIndex: 0),
+            durationMs: 1_000,
+            mimeType: "audio/mp4"
+        ))
+        await library.waitForIO()
+
+        library.selectedID = nil
+        library.begin(targetLanguage: "en")
+        let id2 = try XCTUnwrap(library.recordingID)
+        let dir2 = try store.ensureAudioDirectory(for: id2)
+        try Data(repeating: 2, count: 2048).write(to: dir2.appendingPathComponent("seg-0.m4a"))
+        library.finish(segmentAudio: RecordedSegmentAudio(
+            relativePath: SessionRecord.relativeAudioPath(sessionID: id2, segmentIndex: 0),
+            durationMs: 2_000,
+            mimeType: "audio/mp4"
+        ))
+        await library.waitForIO()
+
+        library.delete(id: id1)
+        await library.waitForIO()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir1.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir2.path))
+        XCTAssertEqual(store.totalAudioBytes(), 2048)
+
+        library.deleteAll()
+        await library.waitForIO()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.audioRoot.path))
+        XCTAssertEqual(store.totalAudioBytes(), 0)
     }
 }

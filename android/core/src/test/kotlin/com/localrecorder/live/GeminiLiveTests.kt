@@ -473,7 +473,7 @@ class GeminiLiveTests {
         interrupted.connect("/interrupted", audio = false)
         interrupted.waitFor { interrupted.ready }
         assertEquals(AppendResult.SENT, interrupted.client.append(ByteArray(640)))
-        interrupted.waitFor { interrupted.events.rows.values.any { it.source.text == "First part" && it.source.done } }
+        interrupted.waitFor { interrupted.events.rows.values.any { it.source.text == "First part" && !it.source.done } }
         interrupted.client.finish()
         interrupted.waitFor { interrupted.ended }
         assertNull(interrupted.error)
@@ -482,8 +482,56 @@ class GeminiLiveTests {
         val second = interrupted.events.rows[interrupted.events.order[1]]!!
         assertEquals("First part", first.source.text)
         assertEquals("第一段", interrupted.events.translation(first).text)
+        assertFalse(first.source.done)
+        assertFalse(interrupted.events.translation(first).done)
+        assertTrue(second.source.done && interrupted.events.translation(second).done)
         assertEquals("Second part.", second.source.text)
         assertEquals("第二段。", interrupted.events.translation(second).text)
+    }
+
+    @Test
+    fun interruptedAndUnacknowledgedTurnsStayDraftsAndDoNotBlockLaterSpeech() {
+        for (interrupted in listOf(true, false)) {
+            val decoder = GeminiLiveTurnDecoder(audioOutput = true)
+            val transcripts = LiveTranslateEvents()
+            val delayed = LiveTranslatePlaybackQueue(PlaybackTiming.AFTER_FINAL)
+            val inbox = DialogueSpeechInbox()
+            val played = mutableListOf<ByteArray>()
+            val spoken = mutableListOf<ByteArray>()
+            fun feed(events: List<LiveSessionEvent>) {
+                for (event in events) {
+                    transcripts.apply(event)
+                    played += delayed.consume(event, transcripts)
+                    when (event) {
+                        is LiveSessionEvent.Audio -> inbox.audio(event)
+                        is LiveSessionEvent.Link -> inbox.link(event.output, event.source)
+                        else -> Unit
+                    }
+                    inbox.release({ true }) { spoken += it }
+                }
+            }
+            val partial = JSONObject("""{
+                "inputTranscription":{"text":"Incomplete"},
+                "outputTranscription":{"text":"草稿"},
+                "modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm","data":"AQI="}}]}
+            }""")
+            feed(decoder.decode(partial, 10).events)
+            assertTrue(delayed.hasPendingAudio)
+            feed(if (interrupted) decoder.decode(JSONObject().put("interrupted", true), 100).events
+                 else decoder.discardOpenTurn(100))
+            val row = transcripts.rows.values.single()
+            assertEquals(LiveTranslateEvents.Part("Incomplete"), row.source)
+            assertEquals(LiveTranslateEvents.Part("草稿"), transcripts.translation(row))
+            assertFalse(delayed.hasPendingAudio)
+            assertTrue(played.isEmpty())
+            assertTrue(spoken.isEmpty())
+            assertEquals(0, decoder.completedTurns)
+
+            feed(decoder.decode(partial.put("turnComplete", true), 200).events)
+            assertEquals(1, decoder.completedTurns)
+            assertArrayEquals(byteArrayOf(1, 2), played.single())
+            assertArrayEquals(byteArrayOf(1, 2), spoken.single())
+        }
     }
 
     @Test

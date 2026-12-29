@@ -73,11 +73,14 @@ struct SessionListView: View {
                         .frame(width: 26)
                     VStack(alignment: .leading, spacing: 5) {
                         Text(file.title).lineLimit(2).fontWeight(.medium)
-                        HStack {
+                        HStack(spacing: 8) {
                             Text(updated, format: .dateTime.hour().minute().month(group == .today ? .omitted : .abbreviated)
                                 .day(group == .today ? .omitted : .defaultDigits))
                             if active {
                                 Text(tr("recording")).foregroundStyle(.red).bold()
+                            } else if file.hasAudio {
+                                Label(SessionAudioTimeline.formatTime(ms: file.totalAudioDurationMs), systemImage: "waveform")
+                                    .foregroundStyle(Color.jade)
                             }
                         }
                         .font(.caption)
@@ -178,7 +181,7 @@ private struct SessionDialogs: ViewModifier {
             } message: { file in
                 Text(tr("delete_session_detail", file.title))
             }
-            .sheet(item: $actions.exporting) { file in SessionExportView(file: file) }
+            .sheet(item: $actions.exporting) { file in SessionExportView(file: file, store: library.store) }
     }
 
     private func presented(_ record: Binding<SessionRecord?>) -> Binding<Bool> {
@@ -188,13 +191,17 @@ private struct SessionDialogs: ViewModifier {
 
 struct ClearSessionsButton: View {
     let library: SessionLibrary
+    var onBeforeClear: () -> Void = {}
     @State private var confirming = false
 
     var body: some View {
         Button(tr("delete_sessions"), systemImage: "trash", role: .destructive) { confirming = true }
             .disabled(!library.loaded || library.recordingID != nil || library.sessions.isEmpty)
             .alert(tr("delete_all_question"), isPresented: $confirming) {
-                Button(tr("delete_all"), role: .destructive) { library.deleteAll() }
+                Button(tr("delete_all"), role: .destructive) {
+                    onBeforeClear()
+                    library.deleteAll()
+                }
                 Button(tr("cancel"), role: .cancel) {}
             } message: {
                 Text(tr("delete_all_detail"))
@@ -202,17 +209,321 @@ struct ClearSessionsButton: View {
     }
 }
 
+struct ClearAudioButton: View {
+    let library: SessionLibrary
+    var onBeforeClear: () -> Void = {}
+    @State private var confirming = false
+
+    var body: some View {
+        let hasAudio = library.audioStorageBytes > 0 || library.sessions.contains(where: \.hasAudio)
+        Button(tr("clear_audio_only"), systemImage: "waveform.slash", role: .destructive) { confirming = true }
+            .disabled(!library.loaded || library.recordingID != nil || !hasAudio)
+            .accessibilityIdentifier("settings.clearAudio")
+            .alert(tr("clear_audio_question"), isPresented: $confirming) {
+                Button(tr("clear_audio_confirm"), role: .destructive) {
+                    onBeforeClear()
+                    library.clearAllAudio()
+                }
+                Button(tr("cancel"), role: .cancel) {}
+            } message: {
+                Text(tr("clear_audio_detail"))
+            }
+    }
+}
+
+/// Compact Liquid Glass mini-player shown on completed sessions that contain recorded original audio.
+struct SessionAudioPlayerBar: View {
+    let session: SessionRecord
+    let store: SessionStore
+    let player: SessionAudioPlayer
+
+    @State private var dragging = false
+    @State private var dragMs: Double = 0
+    @State private var exporting = false
+    @State private var saveTask: Task<Void, Never>?
+    @State private var exportDocument: AudioExportDocument?
+    @State private var exportTempDir: URL?
+    @State private var showingFileExporter = false
+    @State private var exportError: String?
+
+    private var totalMs: Double {
+        max(1, Double(player.totalDurationMs > 0 ? player.totalDurationMs : session.totalAudioDurationMs))
+    }
+
+    private var displayedMs: Int64 {
+        dragging ? Int64(dragMs.rounded()) : player.currentTimeMs
+    }
+
+    private func rateLabel(_ rate: Float) -> String {
+        rate == Float(Int(rate)) ? "\(Int(rate))×" : String(format: "%g×", rate)
+    }
+
+    var body: some View {
+        let totalLabel = SessionAudioTimeline.formatTime(ms: Int64(totalMs))
+        let currentLabel = SessionAudioTimeline.formatTime(ms: displayedMs)
+        let exportName = SessionExport.audioFileName(session)
+
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Button {
+                    player.togglePlayPause()
+                } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.headline)
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(.deepJade)
+                .disabled(!player.hasPlayableAudio)
+                .accessibilityLabel(tr(player.isPlaying ? "audio_player_pause" : "audio_player_play"))
+                .accessibilityIdentifier("audio.playPause")
+
+                Slider(
+                    value: Binding(
+                        get: { dragging ? dragMs : Double(player.currentTimeMs) },
+                        set: { value in
+                            dragging = true
+                            dragMs = value
+                        }
+                    ),
+                    in: 0...totalMs,
+                    onEditingChanged: { editing in
+                        if editing {
+                            dragging = true
+                            dragMs = Double(player.currentTimeMs)
+                        } else {
+                            let target = Int64(dragMs.rounded())
+                            dragging = false
+                            player.seek(toMs: target)
+                        }
+                    }
+                )
+                .tint(.jade)
+                .disabled(!player.hasPlayableAudio)
+                .accessibilityLabel(tr("audio_player_progress"))
+                .accessibilityIdentifier("audio.scrubber")
+
+                Menu {
+                    ForEach(SessionAudioPlayer.supportedRates, id: \.self) { option in
+                        Button {
+                            player.setRate(option)
+                        } label: {
+                            if option == player.rate {
+                                Label(rateLabel(option), systemImage: "checkmark")
+                            } else {
+                                Text(rateLabel(option))
+                            }
+                        }
+                    }
+                } label: {
+                    Text(rateLabel(player.rate))
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .frame(minWidth: 38, minHeight: 28)
+                }
+                .buttonStyle(.glass)
+                .accessibilityLabel(tr("audio_player_speed"))
+                .accessibilityIdentifier("audio.speed")
+            }
+
+            HStack(spacing: 12) {
+                Text("\(currentLabel) / \(totalLabel)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if exporting {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text(tr("audio_export_merging")).font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Button {
+                        startAudioSave()
+                    } label: {
+                        Label(tr("audio_export_save"), systemImage: "folder")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!player.hasPlayableAudio)
+                    .accessibilityIdentifier("audio.save")
+
+                    ShareLink(
+                        item: SessionAudioTransferable(session: session, store: store),
+                        preview: SharePreview(exportName, image: Image(systemName: "waveform"))
+                    ) {
+                        Label(tr("audio_export_share"), systemImage: "square.and.arrow.up")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!player.hasPlayableAudio)
+                    .accessibilityIdentifier("audio.share")
+                }
+            }
+
+            if let errorText = exportError ?? player.error {
+                Text(errorText)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glassEffect(in: .rect(cornerRadius: 18))
+        .fileExporter(
+            isPresented: $showingFileExporter,
+            document: exportDocument,
+            contentType: .mpeg4Audio,
+            defaultFilename: exportDocument?.filename ?? exportName
+        ) { result in
+            cleanupTempExport()
+            if case .failure = result {
+                exportError = tr("save_failed")
+            }
+        }
+        .onDisappear {
+            saveTask?.cancel()
+            saveTask = nil
+            exporting = false
+            if !showingFileExporter { cleanupTempExport() }
+        }
+    }
+
+    private func startAudioSave() {
+        exportError = nil
+        exporting = true
+        saveTask = Task { @MainActor [session, store] in
+            defer { exporting = false }
+            do {
+                let prepared = try await SessionAudioMerger.prepareExportURL(for: session, store: store)
+                let temporary = prepared.isTemporary ? prepared.url.deletingLastPathComponent() : nil
+                guard !Task.isCancelled else {
+                    if let temporary { try? FileManager.default.removeItem(at: temporary) }
+                    return
+                }
+                exportDocument = AudioExportDocument(fileURL: prepared.url, filename: SessionExport.audioFileName(session))
+                exportTempDir = temporary
+                showingFileExporter = true
+            } catch {
+                if !Task.isCancelled { exportError = tr("audio_export_failed") }
+            }
+        }
+    }
+
+    private func cleanupTempExport() {
+        exportDocument = nil
+        if let dir = exportTempDir {
+            exportTempDir = nil
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+}
+
+struct SessionAudioTransferable: Transferable {
+    let session: SessionRecord
+    let store: SessionStore
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .mpeg4Audio) { item in
+            let url = try await SessionAudioMerger.prepareFriendlyShareURL(
+                for: item.session,
+                store: item.store
+            )
+            return SentTransferredFile(url, allowAccessingOriginalFile: false)
+        }
+    }
+}
+
+struct AudioExportDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.mpeg4Audio] }
+    let fileURL: URL
+
+    let filename: String?
+    init(fileURL: URL, filename: String? = nil) {
+        self.fileURL = fileURL
+        self.filename = filename
+    }
+    init(configuration: ReadConfiguration) throws {
+        throw CocoaError(.fileReadUnsupportedScheme)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        try FileWrapper(url: fileURL, options: .immediate)
+    }
+}
+
 private struct SessionExportView: View {
     let file: SessionRecord
+    let store: SessionStore
     @Environment(\.dismiss) private var dismiss
     @State private var format = SessionExportFormat.txt
     @State private var content = SessionExportContent.bilingual
+    @State private var audioExporting = false
+    @State private var audioSaved = false
+    @State private var audioFailed = false
+    @State private var audioDocument: AudioExportDocument?
+    @State private var audioTempDir: URL?
+    @State private var showingAudioExporter = false
 
     var body: some View {
         let text = SessionExport.render(file, format: format, content: content)
         let name = SessionExport.fileName(file, format: format)
+        let audioName = SessionExport.audioFileName(file)
         NavigationStack {
             Form {
+                if file.hasAudio {
+                    Section(tr("audio_export_section")) {
+                        HStack {
+                            Label(audioName, systemImage: "waveform")
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Text(SessionAudioTimeline.formatTime(ms: file.totalAudioDurationMs))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        ShareLink(
+                            item: SessionAudioTransferable(session: file, store: store),
+                            preview: SharePreview(audioName, image: Image(systemName: "waveform"))
+                        ) {
+                            Label(tr("audio_export_share"), systemImage: "square.and.arrow.up")
+                        }
+                        Button {
+                            prepareAudioSave()
+                        } label: {
+                            HStack {
+                                Label(
+                                    audioExporting ? tr("audio_export_merging") : (audioSaved ? tr("saved") : tr("audio_export_save")),
+                                    systemImage: audioSaved ? "checkmark" : "folder"
+                                )
+                                if audioExporting {
+                                    Spacer()
+                                    ProgressView().controlSize(.small)
+                                }
+                            }
+                        }
+                        .disabled(audioExporting)
+                        .fileExporter(
+                            isPresented: $showingAudioExporter,
+                            document: audioDocument,
+                            contentType: .mpeg4Audio,
+                            defaultFilename: audioName
+                        ) { result in
+                            audioDocument = nil
+                            if let dir = audioTempDir {
+                                audioTempDir = nil
+                                try? FileManager.default.removeItem(at: dir)
+                            }
+                            switch result {
+                            case .success: audioSaved = true
+                            case .failure: audioFailed = true
+                            }
+                        }
+                        .alert(tr("audio_export_failed"), isPresented: $audioFailed) {
+                            Button(tr("ok"), role: .cancel) {}
+                        }
+                    }
+                }
                 Section {
                     Picker(tr("format"), selection: $format) {
                         ForEach(SessionExportFormat.allCases) { Text($0.title).tag($0) }
@@ -241,6 +552,29 @@ private struct SessionExportView: View {
             }
         }
         .presentationDetents([.large])
+    }
+
+    private func prepareAudioSave() {
+        audioExporting = true
+        audioSaved = false
+        let file = self.file
+        let store = self.store
+        Task {
+            do {
+                let prepared = try await SessionAudioMerger.prepareExportURL(for: file, store: store)
+                await MainActor.run {
+                    audioExporting = false
+                    audioDocument = AudioExportDocument(fileURL: prepared.url)
+                    audioTempDir = prepared.isTemporary ? prepared.url.deletingLastPathComponent() : nil
+                    showingAudioExporter = true
+                }
+            } catch {
+                await MainActor.run {
+                    audioExporting = false
+                    audioFailed = true
+                }
+            }
+        }
     }
 }
 

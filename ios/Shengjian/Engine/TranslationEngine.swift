@@ -378,7 +378,7 @@ final class TranslationEngine {
             return
         case .update(let update):
             lane.bindTarget(update.segmentID)
-            if update.sourceDone {
+            if update.sourceDone || update.incomplete {
                 lane.speaking.remove(update.segmentID)
             } else if lane.config.profile.protocolID != LiveServiceProfile.qwenProtocolID {
                 lane.speaking.insert(update.segmentID)
@@ -390,7 +390,7 @@ final class TranslationEngine {
                               committed: update.committed, incomplete: update.incomplete, targetLanguage: lane.targets[update.segmentID])
             if let dialogue = lane.dialogue {
                 row = dialogue.observe(row, side: lane.side)
-                guard !row.source.isEmpty || !row.translation.isEmpty else { return }
+                guard !row.source.isEmpty || !row.translation.isEmpty || !row.translationA.isEmpty || !row.translationB.isEmpty else { return }
             }
             if let index = rows.lastIndex(where: { $0.id == row.id }) {
                 row.startMs = rows[index].startMs

@@ -3,6 +3,7 @@ package com.localrecorder.shengjian
 import android.os.Handler
 import com.localrecorder.live.LiveMessage
 import com.localrecorder.live.SubtitleRow
+import com.localrecorder.sessions.SessionAudioRecovery
 import com.localrecorder.sessions.SessionExport
 import com.localrecorder.sessions.SessionRecord
 import com.localrecorder.sessions.SessionStore
@@ -17,7 +18,13 @@ import java.util.concurrent.Executors
  * load queued after a save sees it. Records that may not be written (the "保存会话记录" switch is off)
  * live in [memory] for this run only and take precedence over the file of the same ID.
  */
-class SessionLibrary(directory: File, private val main: Handler, private val onError: (LiveMessage) -> Unit) {
+class SessionLibrary(
+    directory: File,
+    private val main: Handler,
+    private val audioExportDir: File,
+    private val activeRecordingId: () -> String? = { null },
+    private val onError: (LiveMessage) -> Unit,
+) {
     private val store = SessionStore(directory)
     private val io = Executors.newSingleThreadExecutor { Thread(it, "sessions-io") }
     private val disk = HashMap<String, SessionSummary>()
@@ -31,14 +38,29 @@ class SessionLibrary(directory: File, private val main: Handler, private val onE
     /** Called on the main thread whenever [summaries] may have changed. */
     var onChange: () -> Unit = {}
 
+    /** Called on the main thread whenever total local audio storage bytes are recalculated. */
+    var onAudioStorageChanged: (Long) -> Unit = {}
+
     init {
         io.execute {
+            try {
+                SessionAudioRecovery.recover(
+                    store = store,
+                    isRecording = { id -> activeRecordingId() == id },
+                    durationOfM4a = SessionAudioMerger::durationOfM4a,
+                    zone = ZoneId.systemDefault(),
+                    muxAdtsToM4a = RawAudioMuxer::muxAdtsToM4a,
+                )
+            } catch (_: Exception) {
+            }
             val found = store.list().map { it.summary }
+            val audioBytes = store.totalAudioBytes()
             main.post {
                 // Sessions saved before the list arrived are newer than what was read.
                 if (!clearedEarly) for (summary in found) if (summary.id !in deletedEarly) disk.putIfAbsent(summary.id, summary)
                 deletedEarly.clear()
                 listed = true
+                onAudioStorageChanged(audioBytes)
                 onChange()
             }
         }
@@ -51,9 +73,31 @@ class SessionLibrary(directory: File, private val main: Handler, private val onE
         return merged.values.sortedWith(compareByDescending<SessionSummary> { it.updatedAtMs }.thenBy { it.id })
     }
 
+    fun resolveAudioFile(sessionId: String, relativePath: String?): File? =
+        store.resolveAudioFile(sessionId, relativePath)
+
+    fun segmentAudioTargets(sessionId: String, segmentIndex: Int): Triple<File, File, File> =
+        Triple(
+            store.segmentPartFile(sessionId, segmentIndex),
+            store.segmentTempFile(sessionId, segmentIndex),
+            store.segmentAudioFile(sessionId, segmentIndex),
+        )
+
+    fun queryAudioStorageBytes(done: (Long) -> Unit) {
+        io.execute {
+            val bytes = store.totalAudioBytes()
+            main.post {
+                onAudioStorageChanged(bytes)
+                done(bytes)
+            }
+        }
+    }
+
+    /** Re-enabling persistence must never flush a session created or edited while it was off. */
+    fun isTemporary(id: String): Boolean = memory.containsKey(id)
+
     fun save(record: SessionRecord, persist: Boolean) {
-        if (persist) {
-            memory.remove(record.id)
+        if (persist && !isTemporary(record.id)) {
             disk[record.id] = record.summary
             io.execute {
                 try {
@@ -88,20 +132,89 @@ class SessionLibrary(directory: File, private val main: Handler, private val onE
         }
     }
 
-    fun delete(id: String) {
+    fun delete(id: String, done: (Boolean) -> Unit) {
+        require(SessionRecord.isValidId(id))
         if (!listed) deletedEarly += id
-        memory.remove(id)
-        disk.remove(id)
-        io.execute { store.delete(id) }
+        val temporary = memory.remove(id)
+        val previous = disk.remove(id)
+        io.execute {
+            val result = runCatching {
+                SessionAudioMerger.clearExportCache(File(audioExportDir, id))
+                store.delete(id)
+            }
+            val bytes = store.totalAudioBytes()
+            main.post {
+                if (result.isFailure) {
+                    if (temporary != null) memory[id] = temporary
+                    if (previous != null) disk[id] = previous
+                    onChange()
+                }
+                onAudioStorageChanged(bytes)
+                done(result.isSuccess)
+            }
+        }
         onChange()
     }
 
-    fun deleteAll() {
+    fun deleteAll(done: (Boolean) -> Unit) {
         if (!listed) clearedEarly = true
+        val temporary = memory.toMap()
         memory.clear()
         disk.clear()
-        io.execute { store.deleteAll() }
+        io.execute {
+            val result = runCatching {
+                SessionAudioMerger.clearExportCache(audioExportDir)
+                store.deleteAll()
+            }
+            val remaining = if (result.isFailure) store.list().map { it.summary } else emptyList()
+            val bytes = store.totalAudioBytes()
+            main.post {
+                if (result.isFailure) {
+                    memory.putAll(temporary)
+                    for (summary in remaining) disk[summary.id] = summary
+                    onChange()
+                }
+                onAudioStorageChanged(bytes)
+                done(result.isSuccess)
+            }
+        }
         onChange()
+    }
+
+    /**
+     * Deletes all recorded audio files while preserving text transcripts; empty audio-only sessions
+     * are removed and their IDs delivered to [done] on the main thread.
+     */
+    fun clearAllAudio(zone: ZoneId, done: (removedIds: List<String>, remainingBytes: Long, success: Boolean) -> Unit) {
+        io.execute {
+            val result = runCatching {
+                SessionAudioMerger.clearExportCache(audioExportDir)
+                store.clearAllAudio(zone)
+            }
+            val refreshed = store.list().map { it.summary }
+            val bytes = store.totalAudioBytes()
+            main.post {
+                val removedSet = disk.keys - refreshed.map { it.id }.toSet()
+                disk.clear()
+                for (summary in refreshed) disk[summary.id] = summary
+                val memoryRemoved = ArrayList<String>()
+                val iterator = memory.entries.iterator()
+                while (result.isSuccess && iterator.hasNext()) {
+                    val entry = iterator.next()
+                    val stripped = entry.value.copy(segments = entry.value.segments.map { it.withoutAudio() })
+                    if (!stripped.hasContent) {
+                        iterator.remove()
+                        memoryRemoved.add(entry.key)
+                    } else {
+                        entry.setValue(stripped.retitled(zone))
+                    }
+                }
+                val allRemoved = ((removedSet + memoryRemoved) - memory.keys).toList()
+                onAudioStorageChanged(bytes)
+                onChange()
+                done(allRemoved, bytes, result.isSuccess && bytes == 0L)
+            }
+        }
     }
 
     /** Other file work (writing an export) on the same thread. */
@@ -109,7 +222,7 @@ class SessionLibrary(directory: File, private val main: Handler, private val onE
 }
 
 /** Rows of a saved session for the subtitle list: breaks and "continue recording" become marker rows. */
-fun SessionRecord.subtitleRows(zone: ZoneId): List<SubtitleRow> {
+fun SessionRecord.subtitleRows(zone: ZoneId, dialogue: Map<Int, SubtitleRow> = emptyMap()): List<SubtitleRow> {
     val out = ArrayList<SubtitleRow>(rows.size + segments.size)
     var previous: Int? = null
     rows.forEachIndexed { index, row ->
@@ -126,7 +239,7 @@ fun SessionRecord.subtitleRows(zone: ZoneId): List<SubtitleRow> {
         when {
             row.isBreak -> out += marker("b:$index", SessionExport.BREAK_MARKER, LiveMessage.BreakMarker)
             row.source.isNotBlank() || row.translation.isNotBlank() -> {
-                out += SubtitleRow("r:$index", row.source.trim(), true, row.translation.trim(), true,
+                out += dialogue[index] ?: SubtitleRow("r:$index", row.source.trim(), true, row.translation.trim(), true,
                     speaker = row.speaker, sourceLanguage = row.sourceLanguage, targetLanguage = row.targetLanguage)
             }
         }

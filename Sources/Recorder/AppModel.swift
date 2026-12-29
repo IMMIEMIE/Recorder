@@ -47,6 +47,7 @@ final class AppModel: ObservableObject {
         didSet {
             let active = ["recording", "finalizing"]
             if active.contains(oldValue) && !active.contains(state) { endSessionSegment() }
+            if oldValue != state { syncSessionAudioPlayer() }
         }
     }
     @Published var detail = "正在启动本地推理服务…"
@@ -221,7 +222,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var activeSessionSaved = false
     /// A different session opened read-only (while the active one is recording).
     @Published private(set) var viewedSession: SessionFile? {
-        didSet { viewedTranscripts = viewedSession.map(Self.transcripts(from:)) }
+        didSet {
+            viewedTranscripts = viewedSession.map(Self.transcripts(from:))
+            syncSessionAudioPlayer()
+        }
     }
     // Keep the read-only session projection while the active recording publishes meter and text updates.
     private var viewedTranscripts: [Transcript]?
@@ -234,6 +238,23 @@ final class AppModel: ObservableObject {
             if persistSessions && activeSessionSaved { lastSavedSession = nil; saveActiveSession() }
         }
     }
+    @Published var saveAudio = true {
+        didSet {
+            guard oldValue != saveAudio else { return }
+            liveDefaults.set(saveAudio, forKey: Self.saveAudioKey)
+        }
+    }
+    @Published private(set) var audioStorageBytes: Int64 = 0
+    @Published var audioNotice = ""
+    @Published private(set) var exportingAudio = false
+    let sessionAudioPlayer = SessionAudioPlayer()
+    private var sessionAudioRecorder: SessionAudioRecorder?
+    private var activeRecordingAudioSegment: (sessionID: String, segmentIndex: Int)?
+    @Published private var pendingAudioMerges: Set<String> = []
+    @Published private(set) var recoveringAudio = false
+    private var recoverableSessionIDs: Set<String> = []
+    var audioStorageBusy: Bool { recoveringAudio || !pendingAudioMerges.isEmpty || exportingAudio }
+    private var sharedAudioTempDirectory: URL?
     private var activeMeta = SessionFile(id: SessionFile.newID(), title: "", createdAtMs: 0, updatedAtMs: 0)
     private var lastSavedSession: SessionFile?
     private var recordingSegments: [String: Int] = [:]
@@ -331,9 +352,11 @@ final class AppModel: ObservableObject {
         restoringAudioSource = false
         subtitleAutoShowOnSystemAudio = SubtitlePreferences.load(from: defaults).autoShowOnSystemAudio
         let persist = defaults.object(forKey: Self.persistSessionsKey) as? Bool ?? true
+        let recordAudio = defaults.object(forKey: Self.saveAudioKey) as? Bool ?? true
         // Tests (integrateSystem: false) never touch the real sessions directory unless they pass a store.
         sessionLibrary = SessionLibrary(store: sessionStore ?? (integrateSystem ? SessionStore() : nil), persist: persist)
         persistSessions = persist
+        saveAudio = recordAudio
         liveConfiguration = LiveTranslateConfiguration.load(defaults: defaults)
         liveProvider = liveConfiguration.provider
         liveProfile = liveConfiguration.profile; liveLanguage = liveConfiguration.language
@@ -360,6 +383,7 @@ final class AppModel: ObservableObject {
         updateScreenCapturePermission()
         if integrateSystem { refreshDevices(); updatePermission(); updateHeadphoneStatus() }
         installActiveSession(nil)
+        startSessionAudioRecoveryOnLaunch()
         capture.onFailure = { [weak self] message in DispatchQueue.main.async {
             guard let self, self.recording else { return }
             let formatted = self.audioSource == AudioInputSource.systemMix.rawValue ? "麦克风采集异常：\(message)" : message
@@ -518,6 +542,7 @@ final class AppModel: ObservableObject {
     func shutdown() {
         switchAfterDrain = nil; resumeFileFrame = 0; liveServiceSlow = false
         audioLock.lock(); accepting = false; let previousLiveSession = liveSession; liveSession = nil; audioLock.unlock()
+        sessionAudioPlayer.stop()
         stopReplay()
         stopLivePlayback()
         asrTestClient?.cancel(); asrTestClient = nil; asrTesting = false
@@ -535,7 +560,8 @@ final class AppModel: ObservableObject {
         audioLock.lock(); accepting = false; audioLock.unlock()
         stopInputs()
         transport?.close(); transport = nil
-        endSessionSegment()
+        endSessionSegment(synchronousMerge: true)
+        cleanupSharedAudioTempDirectory()
     }
 
     private func command(_ name: String, extra: [String:Any] = [:]) {
@@ -717,6 +743,7 @@ final class AppModel: ObservableObject {
     func start() { start(continuingAfterProfileSwitch: false) }
 
     private func start(continuingAfterProfileSwitch: Bool) {
+        sessionAudioPlayer.stop()
         stopReplay()
         guard canStart, !pendingStart else {
             if state == "ready" { error = "识别服务设置已更改，请先点击「连接 / 切换」使其生效" }
@@ -730,7 +757,7 @@ final class AppModel: ObservableObject {
             if let viewed = viewedSession { selectSession(viewed.id) }
         }
         suppressAutoSubtitleForContinuation = continuingAfterProfileSwitch
-        error = ""; pendingStart = true
+        error = ""; audioNotice = ""; pendingStart = true
         startAttempt = UUID()
         let attempt = startAttempt
         let proceed = { [weak self] in
@@ -818,6 +845,7 @@ final class AppModel: ObservableObject {
         guard pendingStart else { command("stop"); return }
         pendingStart = false
         beginSessionSegment()
+        startSessionAudioRecordingForOpenSegment()
         audioLock.lock(); sequence = 0; samples = 0; accepting = true; audioLock.unlock()
         let currentSession = session
         let mode = AudioInputSource(rawValue: audioSource) ?? .microphone
@@ -904,6 +932,8 @@ final class AppModel: ObservableObject {
         audioLock.lock()
         guard accepting else { audioLock.unlock(); return }
         let audioSession = session
+        // Fork at capture, including the last frame if downstream backpressure stops ASR.
+        sessionAudioRecorder?.append(pcm)
         let sent = liveEnabled ? (liveSession?.append(pcm) ?? false)
             : streamClient.map { $0.append(pcm) } ?? (transport?.audio(pcm, session: session, sequence: sequence, start: samples) ?? false)
         if sent { sequence += 1; samples += pcm.count / 2 }
@@ -1426,6 +1456,7 @@ extension AppModel {
     func replay(_ transcript: Transcript) {
         if replayingTranscriptID == transcript.id { stopReplay(); return }
         guard canReplay(transcript), let content = replayCache.content(for: transcript.id) else { return }
+        sessionAudioPlayer.pause()
         stopReplay(); stopLivePlayback()
         let attempt = UUID(); replayAttempt = attempt
         let complete: () -> Void = { [weak self] in
@@ -1493,7 +1524,10 @@ extension AppModel {
     private func settleLiveRows() {
         for index in finalText.indices where finalText[index].id.hasPrefix("\(session):live:") {
             if !finalText[index].sourceDone || finalText[index].translating { finalText[index].incomplete = true }
-            if var part = finalText[index].translations[-2] { part.done = true; finalText[index].translations[-2] = part }
+            // Closing a transport does not turn a partial translation into a final one.
+            if finalText[index].translations[-2]?.done == false {
+                finalText[index].translations[-2] = nil
+            }
         }
         translationTick += 1
     }
@@ -1517,11 +1551,14 @@ struct SessionExportRequest: Identifiable {
 
 extension AppModel {
     static let persistSessionsKey = "sessions.persist.enabled"
+    static let saveAudioKey = "sessions.audio.enabled"
     /// Translation unit id for text restored from a session file (local units are ≥ 1, -1 API, -2 LiveTranslate).
     static let storedTranslationUnit = -3
     /// `target_language` of local/API translation segments; LiveTranslate segments use its own language code.
     static let translationLanguageCodes = ["简体中文": "zh", "繁體中文": "zh-Hant", "English": "en", "日本語": "ja", "한국어": "ko",
                                           "Français": "fr", "Deutsch": "de", "Español": "es", "Русский": "ru"]
+
+    var effectiveSaveAudio: Bool { persistSessions && saveAudio && sessionLibrary.audioStore != nil }
 
     /// The active session is in use while recording starts, runs or drains; it then cannot be switched or deleted.
     var sessionLocked: Bool { recording || pendingStart || state == "finalizing" || (liveEnabled && state == "connecting") }
@@ -1536,6 +1573,20 @@ extension AppModel {
     }
     /// The active session has earlier recordings, so starting appends a segment ("继续录制").
     var continuesSession: Bool { viewedSession != nil || !activeMeta.segments.isEmpty || !finalText.isEmpty }
+    var displayedSessionFile: SessionFile? {
+        if let viewedSession { return viewedSession }
+        if activeSessionSaved || activeMeta.hasAudio || !finalText.isEmpty {
+            return activeSessionFile()
+        }
+        return nil
+    }
+    var displayedAudioTimeline: SessionAudioTimeline? {
+        guard !sessionLocked, let file = displayedSessionFile, file.hasAudio else { return nil }
+        let timeline = SessionAudioTimeline.build(session: file) { [weak self] id, rel in
+            self?.sessionLibrary.resolveAudioURL(for: id, relativePath: rel)
+        }
+        return timeline.isEmpty ? nil : timeline
+    }
     func segmentStart(_ index: Int) -> Int64? {
         let segments = viewedSession?.segments ?? activeMeta.segments
         return segments.indices.contains(index) ? segments[index].startedAtMs : nil
@@ -1566,9 +1617,8 @@ extension AppModel {
     }
 
     /// Finalized rows only. A row's last finalized source and translation are kept while newer text is still
-    /// streaming, so a save never loses text that was already final. `settled` treats everything as final
-    /// (the recording is over and nothing more will arrive for its sources).
-    private func sessionRows(settled: Bool) -> (rows: [SessionFile.Row], index: [String: Int]) {
+    /// streaming. Even on disconnect or shutdown, provisional text must stay off disk.
+    private func sessionRows() -> (rows: [SessionFile.Row], index: [String: Int]) {
         var out: [SessionFile.Row] = []
         var index: [String: Int] = [:]
         for item in finalText {
@@ -1578,8 +1628,8 @@ extension AppModel {
                 continue
             }
             var saved = finalizedRows[item.id] ?? (source: "", translation: "")
-            if item.sourceDone || settled { saved.source = item.text }
-            if !item.translating { saved.translation = item.translation }
+            if item.sourceDone { saved.source = item.text }
+            if !item.translating && !item.translations.isEmpty { saved.translation = item.translation }
             finalizedRows[item.id] = saved
             guard !saved.source.isEmpty || !saved.translation.isEmpty else { continue }
             index[item.id] = out.count
@@ -1590,8 +1640,8 @@ extension AppModel {
 
     func activeSessionFile() -> SessionFile {
         var file = activeMeta
-        file.rows = sessionRows(settled: !sessionLocked).rows
-        if !file.titleEdited { file.title = SessionExport.defaultTitle(createdAtMs: file.createdAtMs, rows: file.rows) }
+        file.rows = sessionRows().rows
+        if !file.titleEdited { file.title = SessionExport.defaultTitle(createdAtMs: file.createdAtMs, rows: file.rows, hasAudio: file.hasAudio) }
         return file
     }
 
@@ -1606,13 +1656,13 @@ extension AppModel {
     }
 
     @discardableResult
-    func saveActiveSession(settled: Bool? = nil) -> [String: Int] {
+    func saveActiveSession() -> [String: Int] {
         sessionSaveScheduled = false
-        let snapshot = sessionRows(settled: settled ?? !sessionLocked)
+        let snapshot = sessionRows()
         var file = activeMeta
         file.rows = snapshot.rows
         guard !file.segments.isEmpty || !file.rows.isEmpty else { return snapshot.index }
-        if !file.titleEdited { file.title = SessionExport.defaultTitle(createdAtMs: file.createdAtMs, rows: file.rows) }
+        if !file.titleEdited { file.title = SessionExport.defaultTitle(createdAtMs: file.createdAtMs, rows: file.rows, hasAudio: file.hasAudio) }
         if let last = lastSavedSession {
             var unchanged = file; unchanged.updatedAtMs = last.updatedAtMs
             if unchanged == last { return snapshot.index }
@@ -1645,6 +1695,40 @@ extension AppModel {
         saveActiveSession()
     }
 
+    private func startSessionAudioRecordingForOpenSegment() {
+        audioLock.lock()
+        let previous = sessionAudioRecorder
+        sessionAudioRecorder = nil
+        audioLock.unlock()
+        _ = previous?.stop()
+        activeRecordingAudioSegment = nil
+
+        guard effectiveSaveAudio,
+              let store = sessionLibrary.audioStore,
+              let segIndex = openSegment,
+              activeMeta.segments.indices.contains(segIndex) else {
+            return
+        }
+        let recorder = SessionAudioRecorder(store: store, sessionID: activeMeta.id, segmentIndex: segIndex)
+        recorder.onFailure = { [weak self] message in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.audioNotice = message
+            }
+        }
+        do {
+            try recorder.start()
+            audioLock.lock()
+            sessionAudioRecorder = recorder
+            audioLock.unlock()
+            activeRecordingAudioSegment = (activeMeta.id, segIndex)
+        } catch {
+            // File errors may contain paths. Keep them out of the diagnostic log.
+            audioNotice = (error as NSError).domain == "SessionAudioRecorder"
+                ? error.localizedDescription : "本地录音保存失败，实时转写不受影响"
+        }
+    }
+
     /// The segment of the current recording; a row arriving without one (it should not happen) gets a closed segment.
     private func segmentForRecording() -> Int {
         if let index = recordingSegments[session], activeMeta.segments.indices.contains(index) { return index }
@@ -1652,23 +1736,304 @@ extension AppModel {
         return activeMeta.segments.count - 1
     }
 
-    /// Called when a recording ends (and on shutdown): closes its segment and writes immediately.
-    /// A session whose recordings produced no text at all is dropped instead of being kept empty.
-    func endSessionSegment() {
+    /// Called when a recording ends (and on shutdown): closes its segment, finalizes recorded audio, and writes immediately.
+    /// A session whose recordings produced neither text nor valid audio is dropped instead of being kept empty.
+    func endSessionSegment(synchronousMerge: Bool = false) {
+        // Shutdown can also run while merely browsing. Never discard a pre-existing session
+        // just because its only recording is awaiting recovery or metadata publication.
+        guard openSegment != nil else {
+            saveActiveSession()
+            return
+        }
+        audioLock.lock()
+        let recorder = sessionAudioRecorder
+        sessionAudioRecorder = nil
+        audioLock.unlock()
+        let recordedSegment = activeRecordingAudioSegment
+        activeRecordingAudioSegment = nil
+
         if let index = openSegment, activeMeta.segments.indices.contains(index) { activeMeta.segments[index].endedAtMs = SessionFile.nowMs() }
         openSegment = nil
-        if sessionRows(settled: true).rows.isEmpty && !activeMeta.segments.isEmpty {
+
+        var mergeInFlight = false
+        if let recorder, let recorded = recordedSegment {
+            switch recorder.stop() {
+            case .none:
+                if recorder.hasRecoverableAudio { recoverableSessionIDs.insert(recorded.sessionID) }
+            case .ready(let relPath, let durationMs):
+                applyRecordedAudio(sessionID: recorded.sessionID, segmentIndex: recorded.segmentIndex, relativePath: relPath, durationMs: durationMs)
+            case .merging(let job):
+                if synchronousMerge {
+                    do {
+                        try SessionAudioMerger.mergeBlocking(urls: job.chunkURLs, to: job.destinationURL, privatePermissions: true)
+                        try? FileManager.default.removeItem(at: job.partDirectory)
+                        let measured = SessionAudioMerger.audioDurationMs(of: job.destinationURL)
+                        let durationMs = measured > 0 ? measured : job.estimatedDurationMs
+                        if durationMs > 0 {
+                            applyRecordedAudio(sessionID: job.sessionID, segmentIndex: job.segmentIndex, relativePath: job.relativePath, durationMs: durationMs)
+                        }
+                    } catch {
+                        recoverableSessionIDs.insert(recorded.sessionID)
+                    }
+                } else {
+                    mergeInFlight = true
+                    let mergeKey = "\(job.sessionID):\(job.segmentIndex)"
+                    pendingAudioMerges.insert(mergeKey)
+                    Task { @MainActor [weak self] in
+                        let result = await SessionAudioRecorder.completeMerge(job)
+                        self?.finishBackgroundAudioMerge(job: job, mergeKey: mergeKey, result: result)
+                    }
+                }
+            }
+        }
+
+        let hasText = sessionRows().rows.contains { $0.kind == .text }
+        let hasPendingMerge = mergeInFlight || pendingAudioMerges.contains { $0.hasPrefix(activeMeta.id + ":") }
+        let hasAudio = activeMeta.hasAudio || hasPendingMerge || recoverableSessionIDs.contains(activeMeta.id)
+        if !hasText && !hasAudio && !activeMeta.segments.isEmpty {
             if activeSessionSaved { try? sessionLibrary.delete(id: activeMeta.id) }
             activeMeta.segments.removeAll(); recordingSegments.removeAll()
             activeSessionSaved = false; lastSavedSession = nil
             sessionSummaries = sessionLibrary.summaries
+            refreshAudioStorageBytes()
+            syncSessionAudioPlayer()
             return
         }
-        saveActiveSession(settled: true)
+        saveActiveSession()
+        refreshAudioStorageBytes()
+        syncSessionAudioPlayer()
+    }
+
+    private func applyRecordedAudio(sessionID: String, segmentIndex: Int, relativePath: String, durationMs: Int64) {
+        guard durationMs > 0 else { return }
+        if sessionID == activeMeta.id, activeMeta.segments.indices.contains(segmentIndex) {
+            activeMeta.segments[segmentIndex].audioFile = relativePath
+            activeMeta.segments[segmentIndex].audioDurationMs = durationMs
+            activeMeta.segments[segmentIndex].audioMime = SessionFile.audioMimeType
+        }
+    }
+
+    private func finishBackgroundAudioMerge(
+        job: SessionAudioRecorder.MergeJob,
+        mergeKey: String,
+        result: (relativePath: String, durationMs: Int64)?
+    ) {
+        pendingAudioMerges.remove(mergeKey)
+        if let result, result.durationMs > 0 {
+            if job.sessionID == activeSessionID {
+                applyRecordedAudio(sessionID: job.sessionID, segmentIndex: job.segmentIndex, relativePath: result.relativePath, durationMs: result.durationMs)
+                saveActiveSession()
+            } else if var stored = sessionLibrary.load(id: job.sessionID),
+                      stored.segments.indices.contains(job.segmentIndex) {
+                stored.segments[job.segmentIndex].audioFile = result.relativePath
+                stored.segments[job.segmentIndex].audioDurationMs = result.durationMs
+                stored.segments[job.segmentIndex].audioMime = SessionFile.audioMimeType
+                if !stored.titleEdited {
+                    stored.title = SessionExport.defaultTitle(createdAtMs: stored.createdAtMs, rows: stored.rows, hasAudio: stored.hasAudio)
+                }
+                try? sessionLibrary.save(stored)
+                if viewedSession?.id == stored.id { viewedSession = stored }
+                sessionSummaries = sessionLibrary.summaries
+            }
+        } else {
+            audioNotice = "本地录音保存失败，实时转写不受影响"
+            // The only copy may still be in .part. Keep its session until launch recovery.
+            recoverableSessionIDs.insert(job.sessionID)
+        }
+        refreshAudioStorageBytes()
+        syncSessionAudioPlayer()
+    }
+
+    private func startSessionAudioRecoveryOnLaunch() {
+        guard let store = sessionLibrary.audioStore else { return }
+        guard FileManager.default.fileExists(atPath: store.audioRoot.path) else { return }
+        recoveringAudio = true
+        let existing = Set(sessionSummaries.map(\.id))
+        // Fresh sessions can start during recovery. Exclude all of them, even if already stopped.
+        SessionAudioRecovery.recoverAsync(store: store, skipSessionIDs: { [weak self] in
+            DispatchQueue.main.sync {
+                guard let self else { return [] }
+                return Set(self.sessionSummaries.map(\.id)).union([self.activeSessionID]).subtracting(existing)
+            }
+        }) { [weak self] report in
+            guard let self else { return }
+            self.recoverableSessionIDs.formUnion(report.awaitingRecovery)
+            self.recoveringAudio = false
+            if report.changed {
+                self.refreshSessions()
+                if let viewed = self.viewedSession, let updated = self.sessionLibrary.load(id: viewed.id) {
+                    self.viewedSession = updated
+                }
+            }
+            self.refreshAudioStorageBytes()
+            self.syncSessionAudioPlayer()
+        }
+    }
+
+    func refreshAudioStorageBytes() {
+        guard let store = sessionLibrary.audioStore else {
+            audioStorageBytes = 0
+            return
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let bytes = store.totalAudioBytes()
+            DispatchQueue.main.async {
+                self?.audioStorageBytes = bytes
+            }
+        }
+    }
+
+    func syncSessionAudioPlayer() {
+        sessionAudioPlayer.load(displayedAudioTimeline)
+    }
+
+    func canSeekAudio(for item: Transcript) -> Bool {
+        !sessionLocked && !item.isBreak && (sessionAudioPlayer.timeline?.hasAudio(forSegment: item.segment) == true)
+    }
+
+    func seekAudio(to item: Transcript) {
+        guard canSeekAudio(for: item) else { return }
+        let offsetMs = Int64((item.seconds * 1000.0).rounded())
+        stopReplay()
+        _ = sessionAudioPlayer.seek(toSegment: item.segment, offsetMs: offsetMs, autoPlay: true)
+    }
+
+    func sessionAudioURLs(for file: SessionFile) -> [URL] {
+        let recorded = file.segments.filter(\.hasAudio)
+        let urls = recorded.compactMap { seg -> URL? in
+            guard seg.hasAudio, let rel = seg.audioFile,
+                  let url = sessionLibrary.resolveAudioURL(for: file.id, relativePath: rel),
+                  FileManager.default.fileExists(atPath: url.path) else { return nil }
+            return url
+        }
+        return urls.count == recorded.count ? urls : []
+    }
+
+    func sessionHasAudio(_ id: String?) -> Bool {
+        guard let file = sessionForExport(id), file.hasAudio else { return false }
+        return !sessionAudioURLs(for: file).isEmpty
+    }
+
+    func exportSessionAudio(_ id: String?) {
+        guard !audioStorageBusy else { return }
+        guard let file = sessionForExport(id) else { error = "无法读取该会话"; return }
+        let urls = sessionAudioURLs(for: file)
+        guard !urls.isEmpty else { error = "该会话没有可导出的录音"; return }
+        let panel = NSSavePanel()
+        panel.title = InterfaceLanguageSettings.shared.string("导出音频")
+        panel.allowedContentTypes = [.mpeg4Audio]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = SessionExport.audioFileName(file)
+        let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, !self.audioStorageBusy, response == .OK, let destURL = panel.url else { return }
+            self.exportingAudio = true
+            Task {
+                do {
+                    try await SessionAudioMerger.merge(urls: urls, to: destURL, privatePermissions: false)
+                    await MainActor.run { self.exportingAudio = false }
+                } catch {
+                    await MainActor.run {
+                        self.exportingAudio = false
+                        self.error = "导出音频失败：\(error.localizedDescription)"
+                    }
+                }
+            }
+        }
+        if let window = NSApp.keyWindow { panel.beginSheetModal(for: window, completionHandler: completion) }
+        else { panel.begin(completionHandler: completion) }
+    }
+
+    func prepareAudioForSharing(_ id: String?, completion: @escaping (URL?) -> Void) {
+        guard !audioStorageBusy, let store = sessionLibrary.audioStore, let file = sessionForExport(id) else {
+            error = "无法读取该会话"
+            completion(nil)
+            return
+        }
+        let urls = sessionAudioURLs(for: file)
+        guard !urls.isEmpty else {
+            error = "该会话没有可分享的录音"
+            completion(nil)
+            return
+        }
+        cleanupSharedAudioTempDirectory()
+        guard let directory = try? store.prepareAudioDirectory(for: file.id) else {
+            error = "无法读取该会话"
+            completion(nil)
+            return
+        }
+        let tempDir = directory.appendingPathComponent(".share-\(UUID().uuidString)", isDirectory: true)
+        sharedAudioTempDirectory = tempDir
+        let targetURL = tempDir.appendingPathComponent(SessionExport.audioFileName(file))
+        exportingAudio = true
+        Task {
+            do {
+                try await SessionAudioMerger.merge(urls: urls, to: targetURL, privatePermissions: true)
+                await MainActor.run {
+                    self.exportingAudio = false
+                    completion(targetURL)
+                }
+            } catch {
+                await MainActor.run {
+                    self.exportingAudio = false
+                    self.cleanupSharedAudioTempDirectory()
+                    self.error = "准备分享音频失败：\(error.localizedDescription)"
+                    completion(nil)
+                }
+            }
+        }
+    }
+
+    func revealSessionAudioInFinder(_ id: String?) {
+        guard let file = sessionForExport(id) else { error = "无法读取该会话"; return }
+        let urls = sessionAudioURLs(for: file)
+        guard !urls.isEmpty else { error = "该会话没有可显示的录音文件"; return }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+
+    func clearAllSessionAudio() {
+        guard !sessionLocked, !audioStorageBusy else { return }
+        sessionAudioPlayer.stop()
+        cleanupSharedAudioTempDirectory()
+        recoverableSessionIDs.removeAll()
+        do {
+            let removedIDs = try sessionLibrary.clearAllAudio()
+            for idx in activeMeta.segments.indices {
+                activeMeta.segments[idx].audioFile = nil
+                activeMeta.segments[idx].audioDurationMs = nil
+                activeMeta.segments[idx].audioMime = nil
+            }
+            if removedIDs.contains(activeSessionID) || (!activeMeta.hasContent && finalText.isEmpty && activeSessionSaved) {
+                stopReplay(); replayCache.clear(); replayRevision = replayCache.revision; partial = ""
+                installActiveSession(nil)
+            } else if activeSessionSaved, let updated = sessionLibrary.load(id: activeSessionID) {
+                activeMeta = updated; activeMeta.rows = []
+                lastSavedSession = updated
+            }
+            if let viewed = viewedSession {
+                if removedIDs.contains(viewed.id) {
+                    viewedSession = nil
+                } else {
+                    viewedSession = sessionLibrary.load(id: viewed.id)
+                }
+            }
+            sessionSummaries = sessionLibrary.summaries
+            refreshAudioStorageBytes()
+            syncSessionAudioPlayer()
+        } catch {
+            self.error = "清理录音失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func cleanupSharedAudioTempDirectory() {
+        if let dir = sharedAudioTempDirectory {
+            try? FileManager.default.removeItem(at: dir)
+            sharedAudioTempDirectory = nil
+        }
     }
 
     private func retireActiveSession() {
-        let index = saveActiveSession(settled: true)
+        let index = saveActiveSession()
         if activeSessionSaved {
             for item in finalText where item.translating {
                 guard let row = index[item.id] else { continue }
@@ -1698,6 +2063,7 @@ extension AppModel {
         activeSessionID = next.id
         viewedSession = nil
         sessionSummaries = sessionLibrary.summaries
+        syncSessionAudioPlayer()
     }
 
     func updateOrphanTranslation(_ id: String, _ change: (inout Transcript) -> Void) {
@@ -1729,6 +2095,7 @@ extension AppModel {
     /// While recording, another session opens read-only; otherwise it becomes the active one,
     /// so the next recording continues it.
     func selectSession(_ id: String?) {
+        guard !recoveringAudio else { return }
         guard let id, id != activeSessionID else { viewedSession = nil; return }
         guard let file = sessionLibrary.load(id: id) else { refreshSessions(); error = "无法读取该会话"; return }
         if sessionLocked { viewedSession = file; return }
@@ -1737,6 +2104,7 @@ extension AppModel {
     }
 
     func renameSession(_ id: String, to title: String) {
+        guard !recoveringAudio else { return }
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
         if id == activeSessionID {
@@ -1751,11 +2119,13 @@ extension AppModel {
         sessionSummaries = sessionLibrary.summaries
     }
 
-    func canDeleteSession(_ id: String) -> Bool { id != recordingSessionID }
+    func canDeleteSession(_ id: String) -> Bool { id != recordingSessionID && !audioStorageBusy }
 
     func deleteSession(_ id: String) {
         guard canDeleteSession(id) else { return }
-        do { try sessionLibrary.delete(id: id) } catch { self.error = "删除会话失败：\(error.localizedDescription)" }
+        if sessionAudioPlayer.timeline?.sessionID == id { sessionAudioPlayer.stop() }
+        do { try sessionLibrary.delete(id: id) } catch { self.error = "删除会话失败：\(error.localizedDescription)"; return }
+        recoverableSessionIDs.remove(id)
         orphanTranslations = orphanTranslations.filter { $0.value.sessionID != id }
         if viewedSession?.id == id { viewedSession = nil }
         if id == activeSessionID {
@@ -1763,14 +2133,21 @@ extension AppModel {
             installActiveSession(nil)
         }
         sessionSummaries = sessionLibrary.summaries
+        refreshAudioStorageBytes()
+        syncSessionAudioPlayer()
     }
 
     func deleteAllSessions() {
-        guard !sessionLocked else { return }
+        guard !sessionLocked, !audioStorageBusy else { return }
+        sessionAudioPlayer.stop()
+        cleanupSharedAudioTempDirectory()
+        recoverableSessionIDs.removeAll()
         do { try sessionLibrary.deleteAll() } catch { self.error = "清空会话失败：\(error.localizedDescription)" }
         orphanTranslations.removeAll()
         stopReplay(); replayCache.clear(); replayRevision = replayCache.revision; partial = ""
         installActiveSession(nil)
+        refreshAudioStorageBytes()
+        syncSessionAudioPlayer()
     }
 
     /// The finalized text of a session; nil means the one on screen.

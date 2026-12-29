@@ -141,6 +141,14 @@ struct InterfaceLanguageTests {
                 precondition(!mixSysErr.contains("系统声音采集异常") && !mixSysErr.contains("未找到可采集系统声音的显示器"),
                              "Untranslated mix system error in \(choice.rawValue): \(mixSysErr)")
             }
+
+            let lowDiskErr = restored.localizeMessage("磁盘可用空间不足 100 MB，已停止本地录音；实时转写不受影响")
+            let audioExportErr = restored.localizeMessage("导出音频失败：音频文件损坏或不含有效音轨")
+            precondition(!lowDiskErr.isEmpty && !audioExportErr.isEmpty)
+            if choice != .simplifiedChinese {
+                precondition(!lowDiskErr.contains("磁盘可用空间不足") && !audioExportErr.contains("导出音频失败") && !audioExportErr.contains("音频文件损坏"),
+                             "Untranslated #88 audio error in \(choice.rawValue): \(lowDiskErr) / \(audioExportErr)")
+            }
         }
 
         // Verify plain String variables do not trigger implicit SwiftUI lookup (which is why UI uses localizeMessage / LocalizedStringKey).

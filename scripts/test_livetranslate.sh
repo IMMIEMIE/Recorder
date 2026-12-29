@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
 port_file=$(mktemp /tmp/recorder-live-port.XXXXXX)
 gemini_port_file=$(mktemp /tmp/recorder-gemini-port.XXXXXX)
 volc_port_file=$(mktemp /tmp/recorder-volc-port.XXXXXX)

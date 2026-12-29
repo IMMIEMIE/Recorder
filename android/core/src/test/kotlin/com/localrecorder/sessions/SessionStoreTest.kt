@@ -113,4 +113,184 @@ class SessionStoreTest {
         assertEquals("新", store.load(a)!!.title)
         assertEquals(listOf("$a.json"), dir.list()!!.toList())
     }
+
+    @Test
+    fun audioPathsPreventTraversalAndSyncDeletesWithSessions() {
+        val dir = folder.newFolder("sessions_audio")
+        val store = SessionStore(dir)
+
+        val validRel = SessionRecord.segmentAudioRelativePath(a, 0)
+        assertEquals("audio/$a/seg-0.m4a", validRel)
+        val resolved = store.resolveAudioFile(a, validRel)
+        assertEquals(store.segmentAudioFile(a, 0).canonicalPath, resolved!!.canonicalPath)
+
+        // Path traversal and mismatched session IDs must be rejected.
+        assertNull(store.resolveAudioFile(a, "audio/$a/../$b/seg-0.m4a"))
+        assertNull(store.resolveAudioFile(a, "audio/$b/seg-0.m4a"))
+        assertNull(store.resolveAudioFile(a, "../$a.json"))
+        assertNull(store.resolveAudioFile(a, "/etc/passwd"))
+        assertNull(store.resolveAudioFile(a, "audio/$a/sub/seg-0.m4a"))
+        assertNull(store.resolveAudioFile(a, "audio/$a/.."))
+        assertNull(store.resolveAudioFile(a, "audio/$a\\seg-0.m4a"))
+        assertNull(store.resolveAudioFile("../$a", validRel))
+        assertNull(store.resolveAudioFile(a, "audio/$a/seg-0.aac.part"))
+        assertNull(store.resolveAudioFile(a, "audio/$a/seg-00.m4a"))
+        store.audioDirectory(a).mkdirs()
+        val link = store.segmentAudioFile(a, 0).toPath()
+        java.nio.file.Files.createSymbolicLink(link, folder.newFile("outside").toPath())
+        assertNull(store.resolveAudioFile(a, validRel))
+        java.nio.file.Files.delete(link)
+
+        store.save(record(a, 10))
+        store.save(record(b, 20))
+        store.audioDirectory(a).mkdirs()
+        store.audioDirectory(b).mkdirs()
+        store.segmentAudioFile(a, 0).writeBytes(ByteArray(100))
+        store.segmentAudioFile(b, 0).writeBytes(ByteArray(250))
+        assertEquals(350L, store.totalAudioBytes())
+
+        assertTrue(store.delete(a))
+        assertFalse(store.audioDirectory(a).exists())
+        assertEquals(250L, store.totalAudioBytes())
+
+        store.deleteAll()
+        assertFalse(store.audioRoot.exists())
+        assertEquals(0L, store.totalAudioBytes())
+        assertEquals(0, dir.list()!!.size)
+    }
+
+    @Test
+    fun clearAllAudioStripsAudioAndRemovesEmptyAudioOnlySessions() {
+        val dir = folder.newFolder("sessions_clear_audio")
+        val store = SessionStore(dir)
+        val c = "cccccccc-0000-4000-8000-000000000003"
+
+        val textAndAudio = SessionRecord(
+            id = a,
+            title = "11-23 14:05 Hello there",
+            titleEdited = false,
+            createdAtMs = 1_795_413_900_000,
+            updatedAtMs = 100,
+            segments = listOf(
+                SessionSegment(
+                    startedAtMs = 1_795_413_900_000,
+                    endedAtMs = 1_795_413_910_000,
+                    targetLanguage = "zh",
+                    audioFile = SessionRecord.segmentAudioRelativePath(a, 0),
+                    audioDurationMs = 10_000L,
+                    audioMime = SessionRecord.AUDIO_MIME_MP4,
+                ),
+            ),
+            rows = listOf(SessionRow(0, SessionRow.KIND_TEXT, 500, "Hello there", "你好")),
+        )
+        val audioOnly = SessionRecord(
+            id = b,
+            title = "11-23 14:05 录音会话",
+            titleEdited = false,
+            createdAtMs = 1_795_413_900_000,
+            updatedAtMs = 200,
+            segments = listOf(
+                SessionSegment(
+                    startedAtMs = 1_795_413_900_000,
+                    endedAtMs = 1_795_413_920_000,
+                    targetLanguage = "zh",
+                    audioFile = SessionRecord.segmentAudioRelativePath(b, 0),
+                    audioDurationMs = 20_000L,
+                    audioMime = SessionRecord.AUDIO_MIME_MP4,
+                ),
+            ),
+            rows = emptyList(),
+        )
+        val translationOnlyWithAudio = SessionRecord(
+            id = c,
+            title = "11-23 14:05 录音会话",
+            titleEdited = false,
+            createdAtMs = 1_795_413_900_000,
+            updatedAtMs = 300,
+            segments = listOf(
+                SessionSegment(
+                    startedAtMs = 1_795_413_900_000,
+                    endedAtMs = 1_795_413_905_000,
+                    targetLanguage = "zh",
+                    audioFile = SessionRecord.segmentAudioRelativePath(c, 0),
+                    audioDurationMs = 5_000L,
+                    audioMime = SessionRecord.AUDIO_MIME_MP4,
+                ),
+            ),
+            rows = listOf(SessionRow(0, SessionRow.KIND_TEXT, 200, "", "只有译文")),
+        )
+
+        store.save(textAndAudio)
+        store.save(audioOnly)
+        store.save(translationOnlyWithAudio)
+        store.audioDirectory(a).mkdirs()
+        store.audioDirectory(b).mkdirs()
+        store.audioDirectory(c).mkdirs()
+        store.segmentAudioFile(a, 0).writeBytes(ByteArray(400))
+        store.segmentAudioFile(b, 0).writeBytes(ByteArray(600))
+        store.segmentAudioFile(c, 0).writeBytes(ByteArray(200))
+        assertEquals(1200L, store.totalAudioBytes())
+
+        val removed = store.clearAllAudio(zone)
+        assertEquals(listOf(b), removed)
+        assertEquals(0L, store.totalAudioBytes())
+        assertFalse(store.audioRoot.exists())
+        assertNull("audio-only session removed", store.load(b))
+
+        val loadedA = store.load(a)!!
+        assertFalse(loadedA.hasAudio)
+        assertTrue(loadedA.hasContent)
+        assertEquals(1, loadedA.rows.size)
+        assertNull(loadedA.segments.single().audioFile)
+        assertNull(loadedA.segments.single().audioDurationMs)
+        assertNull(loadedA.segments.single().audioMime)
+        assertEquals("11-23 14:05 Hello there", loadedA.title)
+
+        val loadedC = store.load(c)!!
+        assertFalse(loadedC.hasAudio)
+        assertTrue(loadedC.hasContent)
+        assertEquals("11-23 14:05 新会话", loadedC.title)
+    }
+
+    @Test
+    fun failedAudioDeletionKeepsTheSessionAndIsRetryable() {
+        for (all in listOf(false, true)) {
+            val store = SessionStore(folder.newFolder("delete-$all"))
+            val rec = record(a, 1234)
+            store.save(rec)
+            val audio = store.segmentAudioFile(a, 0)
+            audio.parentFile!!.mkdirs()
+            audio.writeBytes(byteArrayOf(1))
+            store.beforeDelete = { if (it == audio) throw IOException("busy") }
+            fun remove() { if (all) store.deleteAll() else store.delete(a) }
+            assertTrue(runCatching { remove() }.isFailure)
+            assertEquals(rec, store.load(a))
+            assertTrue(audio.isFile)
+            store.beforeDelete = { file ->
+                if (file.extension == "json") assertFalse(audio.exists())
+            }
+            remove()
+            assertNull(store.load(a))
+            assertFalse(audio.exists())
+        }
+    }
+
+    @Test
+    fun clearingAudioRetriesMetadataEvenWhenNoBytesRemain() {
+        val store = SessionStore(folder.newFolder("retry-clear"))
+        val audio = store.segmentAudioFile(a, 0)
+        audio.parentFile!!.mkdirs()
+        audio.writeBytes(ByteArray(100))
+        val original = record(a, 1234)
+        val segment = original.segments.single().copy(
+            audioFile = "audio/$a/seg-0.m4a", audioDurationMs = 500, audioMime = "audio/mp4")
+        store.save(original.copy(segments = listOf(segment)))
+        store.beforeCommit = { throw IOException("busy") }
+        assertTrue(runCatching { store.clearAllAudio() }.isFailure)
+        assertEquals(0L, store.totalAudioBytes())
+        assertTrue(store.list().single().summary.hasAudio)
+        store.beforeCommit = null
+        store.clearAllAudio()
+        assertEquals(original, store.load(a))
+    }
 }

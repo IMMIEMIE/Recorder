@@ -64,6 +64,7 @@ struct CaptionMarker: View {
 struct CaptionRow: View {
     let row: LiveRow
     let date: Date
+    var onSeek: (() -> Void)? = nil
     let copy: (String) -> Void
 
     var body: some View {
@@ -72,8 +73,13 @@ struct CaptionRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(date, style: .time).monospacedDigit()
-                if let speaker = row.speaker {
-                    Text(speaker == "unknown" ? tr("dialogue_unknown") : tr("dialogue_speaker", speaker))
+                if onSeek != nil && !draft {
+                    Image(systemName: "play.circle")
+                        .foregroundStyle(Color.jade)
+                        .accessibilityHidden(true)
+                }
+                if let speaker = row.speaker, speaker != "unknown" {
+                    Text(tr("dialogue_speaker", speaker))
                 }
                 if draft { Text(tr("transcribing")).foregroundStyle(Color.jade) }
                 if row.incomplete { Image(systemName: "exclamationmark.triangle") }
@@ -92,8 +98,15 @@ struct CaptionRow: View {
         .background(draft ? Color.sage.opacity(0.4) : .clear, in: .rect(cornerRadius: 12))
         .overlay(alignment: .leading) { if draft { Capsule().fill(Color.jade).frame(width: 3) } }
         .contentShape(Rectangle())
-        .onTapGesture { if !draft { copy(combined) } }
+        .onTapGesture {
+            guard !draft else { return }
+            if let onSeek { onSeek() } else { copy(combined) }
+        }
         .contextMenu {
+            if let onSeek, !draft {
+                Button(tr("audio_play_from_here"), systemImage: "play.fill") { onSeek() }
+                Divider()
+            }
             Button(tr("copy_text"), systemImage: "doc.on.doc") { copy(combined) }
             if !row.source.isEmpty { Button(tr("source_only")) { copy(row.source) } }
             if !row.translation.isEmpty { Button(tr("translation_only")) { copy(row.translation) } }

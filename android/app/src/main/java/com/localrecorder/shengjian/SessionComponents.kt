@@ -21,9 +21,11 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -65,6 +67,7 @@ import com.localrecorder.live.LiveTranslateConfig
 import com.localrecorder.live.SessionSnapshot
 import com.localrecorder.live.SessionState
 import com.localrecorder.live.SubtitleRow
+import com.localrecorder.sessions.SessionAudioTimeline
 import com.localrecorder.shengjian.ui.theme.Design
 import com.localrecorder.shengjian.ui.theme.LocalStatusColors
 import kotlinx.coroutines.launch
@@ -217,13 +220,20 @@ internal fun StatusPill(snapshot: SessionSnapshot, hasSession: Boolean, modifier
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun SubtitleText(row: SubtitleRow, stamp: String? = null, onCopy: (() -> Unit)? = null) {
+internal fun SubtitleText(
+    row: SubtitleRow,
+    stamp: String? = null,
+    onCopy: (() -> Unit)? = null,
+    onSeek: (() -> Unit)? = null,
+    onCopySource: (() -> Unit)? = null,
+    onCopyTranslation: (() -> Unit)? = null,
+) {
     val colors = MaterialTheme.colorScheme
     val draft = row.source.isNotEmpty() && !row.sourceDone || row.translation.isNotEmpty() && !row.translationDone
     val speaker = when (row.speaker) {
         "A", "B" -> stringResource(R.string.dialogue_speaker, row.speaker.orEmpty())
-        "unknown" -> stringResource(R.string.dialogue_unknown)
         else -> null
     }
     val caption = listOfNotNull(stamp, speaker, stringResource(R.string.transcribing).takeIf { draft }).joinToString("  ·  ")
@@ -279,21 +289,208 @@ internal fun SubtitleText(row: SubtitleRow, stamp: String? = null, onCopy: (() -
             }
         }
     } else {
-        val rowModifier = Modifier
+        var menuExpanded by remember { mutableStateOf(false) }
+        val interactionModifier = when {
+            onSeek != null -> Modifier.combinedClickable(
+                onClick = onSeek,
+                onClickLabel = stringResource(R.string.subtitle_seek_hint),
+                onLongClick = { menuExpanded = true },
+                onLongClickLabel = stringResource(R.string.copy_text),
+            )
+            onCopy != null -> Modifier.clickable(onClick = onCopy)
+            else -> Modifier
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(Design.radiusButton))
+                    .then(interactionModifier)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(Design.spaceXs),
+            ) {
+                if (caption.isNotEmpty() || onSeek != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (onSeek != null) {
+                            Glyph(R.drawable.ic_play_arrow, Modifier.size(13.dp), tint = colors.primary)
+                        }
+                        if (caption.isNotEmpty()) {
+                            Text(caption, style = Design.caption, color = colors.onSurfaceVariant)
+                        }
+                    }
+                }
+                if (row.translation.isNotEmpty()) {
+                    Text(row.translation, style = Design.translation, color = colors.onSurface)
+                }
+                if (row.source.isNotEmpty()) {
+                    Text(row.source, style = Design.source, color = colors.onSurfaceVariant)
+                }
+            }
+            if (onSeek != null) {
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    if (onCopy != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.copy_row_all)) },
+                            onClick = { menuExpanded = false; onCopy() },
+                        )
+                    }
+                    if (onCopySource != null && row.source.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.copy_row_source)) },
+                            onClick = { menuExpanded = false; onCopySource() },
+                        )
+                    }
+                    if (onCopyTranslation != null && row.translation.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.copy_row_translation)) },
+                            onClick = { menuExpanded = false; onCopyTranslation() },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Compact mini player shown when viewing a finished session that has local raw audio. */
+@Composable
+internal fun SessionAudioPlayerBar(
+    playback: AudioPlaybackState,
+    exportingAudio: Boolean,
+    onTogglePlay: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onCycleSpeed: () -> Unit,
+    onSaveAudio: () -> Unit,
+    onShareAudio: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val totalMs = playback.totalDurationMs.coerceAtLeast(1L)
+    var draggingValue by remember(playback.sessionId) { mutableStateOf<Float?>(null) }
+    var audioMenuExpanded by remember { mutableStateOf(false) }
+    val displayPositionMs = draggingValue?.toLong()?.coerceIn(0L, playback.totalDurationMs) ?: playback.positionMs
+
+    Surface(
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(Design.radiusButton))
-            .then(if (onCopy != null) Modifier.clickable(onClick = onCopy) else Modifier)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-        Column(rowModifier, verticalArrangement = Arrangement.spacedBy(Design.spaceXs)) {
-            if (caption.isNotEmpty()) {
-                Text(caption, style = Design.caption, color = colors.onSurfaceVariant)
-            }
-            if (row.translation.isNotEmpty()) {
-                Text(row.translation, style = Design.translation, color = colors.onSurface)
-            }
-            if (row.source.isNotEmpty()) {
-                Text(row.source, style = Design.source, color = colors.onSurfaceVariant)
+            .padding(horizontal = Design.spaceMd, vertical = Design.spaceXs),
+        color = colors.surfaceContainerLow,
+        shape = RoundedCornerShape(Design.radiusCard),
+        border = BorderStroke(1.dp, colors.outlineVariant),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalIconButton(
+                    onClick = onTogglePlay,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = colors.primaryContainer,
+                        contentColor = colors.onPrimaryContainer,
+                    ),
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        painterResource(if (playback.isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow),
+                        contentDescription = stringResource(if (playback.isPlaying) R.string.audio_pause else R.string.audio_play),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+
+                Column(Modifier.weight(1f)) {
+                    Slider(
+                        value = displayPositionMs.toFloat().coerceIn(0f, totalMs.toFloat()),
+                        onValueChange = { draggingValue = it },
+                        onValueChangeFinished = {
+                            val target = draggingValue?.toLong()
+                            draggingValue = null
+                            if (target != null) onSeek(target)
+                        },
+                        valueRange = 0f..totalMs.toFloat(),
+                        modifier = Modifier.fillMaxWidth().height(28.dp),
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            SessionAudioTimeline.formatDuration(displayPositionMs),
+                            style = Design.caption,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Text(
+                            SessionAudioTimeline.formatDuration(playback.totalDurationMs),
+                            style = Design.caption,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                val speedLabel = SessionAudioTimeline.formatSpeed(playback.speed)
+                val speedDesc = stringResource(R.string.audio_speed, speedLabel)
+                Surface(
+                    onClick = onCycleSpeed,
+                    shape = CircleShape,
+                    color = colors.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .semantics { contentDescription = speedDesc },
+                ) {
+                    Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            speedLabel,
+                            style = Design.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                Box {
+                    if (exportingAudio) {
+                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { audioMenuExpanded = true },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_share),
+                                contentDescription = stringResource(R.string.audio_export_section),
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                    DropdownMenu(expanded = audioMenuExpanded, onDismissRequest = { audioMenuExpanded = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.save_audio_file)) },
+                            onClick = { audioMenuExpanded = false; onSaveAudio() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.share_audio_file)) },
+                            onClick = { audioMenuExpanded = false; onShareAudio() },
+                        )
+                    }
+                }
             }
         }
     }

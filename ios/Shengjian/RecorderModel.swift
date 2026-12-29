@@ -59,11 +59,13 @@ final class RecorderModel {
     var configuredHere: Bool { configured.contains(config.profile.id) }
 
     let library: SessionLibrary
+    let audioPlayer = SessionAudioPlayer()
     let watchTalk: PhoneDuo
     let graph = GraphModel()
     let captions = FloatingCaptions()
     private let activity = NowTranslating()
     private let audio = TranslationAudio()
+    private let rawRecorder: RawAudioRecorder
     let engine: TranslationEngine
     private(set) var state = TranslationEngine.State.idle
     private(set) var live: [LiveRow] = []
@@ -77,9 +79,11 @@ final class RecorderModel {
     private(set) var level: Float = 0
     private(set) var playing = false
     private(set) var preparing = false
+    private(set) var finalizingAudio = false
     private(set) var currentSource: AudioSource = .microphone
     private(set) var startedAt = Date()
     private var startTask: Task<Void, Never>?
+    private var rawFinalizeTask: Task<RecordedSegmentAudio?, Never>?
     private var finishTask = UIBackgroundTaskIdentifier.invalid
     private var activeKey = ""
     private(set) var slowNetwork = false
@@ -92,6 +96,8 @@ final class RecorderModel {
 
     var active: Bool { preparing || state != .idle }
     var finishing: Bool { state == .finishing }
+    var recordingLocked: Bool { active || finalizingAudio || library.recordingID != nil || watchTalk.active }
+    var canPlayHistory: Bool { library.loaded && !recordingLocked && !usesWatch }
     var source: AudioSource { active ? currentSource : dialogue ? .microphone : options.source }
     var systemAvailable: Bool { audio.supportsSystemAudio }
     var readingOther: Bool { active && library.selectedID != library.recordingID }
@@ -102,6 +108,7 @@ final class RecorderModel {
         self.options = RecorderPreferences.load(from: defaults)
         self.config = LiveTranslateConfiguration.load(defaults: defaults)
         self.library = SessionLibrary(store: store, defaults: defaults)
+        self.rawRecorder = RawAudioRecorder(store: store)
         self.watchTalk = PhoneDuo(library: library, speech: TurnSpeech(), link: DuoLink(),
                                   translator: DuoTranslator(), defaults: defaults)
         self.engine = engine ?? TranslationEngine()
@@ -136,7 +143,23 @@ final class RecorderModel {
                 category: self.engine.error.isEmpty ? "session_interrupted" : "session_error",
                 message: text, params: self.logParameters)
         }
-        audio.onPCM = { [weak self] in self?.engine.append($0) }
+        audio.onPCM = { [weak self] data in
+            guard let self else { return }
+            self.ingestCapturedPCM(data)
+        }
+        rawRecorder.onDegraded = { [weak self] reason in
+            guard let self else { return }
+            switch reason {
+            case .lowStorage:
+                self.message = tr("notice_audio_recording_low_storage")
+            case .encoderFailed, .writeFailed:
+                self.message = tr("notice_audio_recording_failed")
+            }
+        }
+        audioPlayer.canPlay = { [weak self] in self?.canPlayHistory == true }
+        audioPlayer.onWillPlay = { [weak self] in
+            self?.stopPlayback()
+        }
         audio.onError = { [weak self] message in
             guard let self else { return }
             self.recordAudioError(message)
@@ -170,7 +193,10 @@ final class RecorderModel {
 
     func selectDialogueMode(_ mode: DialogueMode) {
         guard canSwitchDialogueMode, mode != dialogueMode else { return }
-        if mode == .watch { stopPlayback() }
+        if mode == .watch {
+            audioPlayer.stop()
+            stopPlayback()
+        }
         dialogueMode = mode
     }
 
@@ -268,7 +294,7 @@ final class RecorderModel {
     }
 
     func start(capture: @escaping Capture) {
-        guard !active, !testing, !usesWatch, !watchTalk.active else { return }
+        guard !active, !finalizingAudio, !testing, !usesWatch, !watchTalk.active else { return }
         if dialogue && configuredHere && !defaults.bool(forKey: "dialogue.acknowledged") {
             askDialogue = true
             return
@@ -278,18 +304,23 @@ final class RecorderModel {
         do { saved = try config.credential() }
         catch { fault = error.localizedDescription; return }
         guard !saved.isEmpty else { navigate(.settings); return }
+        audioPlayer.unload()
         audio.stop()
         currentSource = source
         preparing = true
         audio.dialogue = dialogue
         startTask = Task {
             do {
+                // Wait for startup recovery and any pending audio deletion before opening capture.
+                await library.waitForIO()
+                try Task.checkCancellation()
                 try await capture(currentSource, options.bluetooth, config.speechOutputActive)
                 guard !Task.isCancelled else { return }
                 preparing = false
                 activeKey = saved
                 startedAt = .now
                 library.begin(targetLanguage: config.language)
+                startRawAudioIfEnabled()
                 engine.start(configuration: config, key: saved, autoReconnect: options.reconnect,
                              dialogue: dialogue ? (options.a, options.b) : nil)
                 render()
@@ -309,16 +340,42 @@ final class RecorderModel {
         }
     }
 
+    /// Shared 16 kHz mono PCM16 tap for microphone, system audio, mixed input and face-to-face sessions.
+    func ingestCapturedPCM(_ pcm: Data) {
+        rawRecorder.append(pcm)
+        engine.append(pcm)
+    }
+
+    private func startRawAudioIfEnabled() {
+        rawFinalizeTask = nil
+        guard library.shouldRecordAudio,
+              let sessionID = library.recordingID,
+              let segmentIndex = library.activeSegmentIndex else { return }
+        rawRecorder.start(sessionID: sessionID, segmentIndex: segmentIndex)
+    }
+
+    private func beginRawAudioFinalization() {
+        guard rawFinalizeTask == nil else { return }
+        if rawRecorder.hasCapturedPCM {
+            let recorder = rawRecorder
+            rawFinalizeTask = Task { await recorder.finish() }
+        } else {
+            rawRecorder.cancel()
+        }
+    }
+
     func stop() {
         if preparing {
             startTask?.cancel()
             startTask = nil
             preparing = false
+            rawRecorder.cancel()
             audio.stop()
             return
         }
         guard active, !finishing else { return }
         audio.stopCapture()
+        beginRawAudioFinalization()
         beginFinishing()
         engine.stop()
     }
@@ -358,22 +415,42 @@ final class RecorderModel {
         guard library.recordingID != nil else { return }
         library.update(rows: live)
         if state == .idle {
+            guard !finalizingAudio else { return }
             // A saved transcript can be open while a two-way recording ends.
             // Keep that transcript visible and its next start in single mode.
             if dialogue && tab == .translate {
                 dialogue = false
                 audio.dialogue = false
             }
-            library.finish()
             audio.stopCapture()
+            beginRawAudioFinalization()
             captions.stop()
             activity.end()
             UIApplication.shared.isIdleTimerDisabled = false
             activeKey = ""
             level = 0
-            endFinishing()
+            if let finalizeTask = rawFinalizeTask {
+                rawFinalizeTask = nil
+                finalizingAudio = true
+                beginFinishing()
+                let commitTask = Task { @MainActor [weak self] in
+                    let recorded = await finalizeTask.value
+                    guard let self else { return }
+                    self.library.finish(segmentAudio: recorded)
+                    self.finalizingAudio = false
+                    self.endFinishing()
+                }
+                library.trackPendingFinalization(commitTask)
+            } else {
+                library.finish(segmentAudio: nil)
+                endFinishing()
+            }
         } else {
-            if finishing { audio.stopCapture(); beginFinishing() }
+            if finishing {
+                audio.stopCapture()
+                beginRawAudioFinalization()
+                beginFinishing()
+            }
             updateSurfaces()
         }
     }

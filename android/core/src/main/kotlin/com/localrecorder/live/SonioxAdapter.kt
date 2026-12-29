@@ -154,20 +154,18 @@ internal class SonioxTokenDecoder {
         return out
     }
 
-    /** The stream finished or closed cleanly: whatever is open becomes final, with the last text shown. */
+    /** A transport close is not a finalization token. Commit only tokens marked is_final.
+     * An entirely provisional row stays on screen as a draft until the live view is released. */
     fun finishAll(currentAudioMs: Int): List<LiveSessionEvent> {
         val out = mutableListOf<LiveSessionEvent>()
-        if (current.isEmpty) {
-            publishedSource?.let { current.source.append(it) }
-            publishedTranslation?.let { current.translation.append(it) }
+        if (current.isEmpty && current.opened) {
+            out += LiveSessionEvent.SpeechEnd(currentAudioMs, nextEventId(), current.sourceID)
+            current = Row(current.index + 1)
+            publishedSource = null
+            publishedTranslation = null
         } else {
-            // Non-final text that was on screen past the last final token is kept, as on macOS.
-            publishedSource?.takeIf { it.length > current.source.length && it.startsWith(current.source) }
-                ?.let { current.source.setLength(0); current.source.append(it) }
-            publishedTranslation?.takeIf { it.length > current.translation.length && it.startsWith(current.translation) }
-                ?.let { current.translation.setLength(0); current.translation.append(it) }
+            close(out, currentAudioMs)
         }
-        close(out, currentAudioMs)
         return out
     }
 

@@ -20,7 +20,19 @@ data class SubtitleRow(
     /** Display name attached to the first text row after a confirmed switch, as required by the export format. */
     val languageSwitch: String? = null,
     val markerMessage: LiveMessage? = null,
-)
+    val translationA: String = "",
+    val translationADone: Boolean = false,
+    val translationB: String = "",
+    val translationBDone: Boolean = false,
+) {
+    /** A reopened v1 row has only its primary translation. Never show it on the wrong side. */
+    fun unknownTranslation(side: String, language: String): String {
+        val local = if (side == "A") translationA else translationB
+        return local.ifBlank {
+            if (translationA.isEmpty() && translationB.isEmpty() && targetLanguage == language) translation else ""
+        }
+    }
+}
 
 data class SessionSnapshot(
     val state: SessionState = SessionState.IDLE,

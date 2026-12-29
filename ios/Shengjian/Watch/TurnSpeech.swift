@@ -101,8 +101,10 @@ final class TurnSpeech {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.token == id else { return }
                 let changed = self.transcript.update(text, span: span)
-                if final || noSpeech || (failed && self.finishing) {
-                    self.complete(.success(self.transcript.text))
+                if final {
+                    self.complete(.success(self.transcript.confirmedText(for: text)))
+                } else if noSpeech {
+                    self.complete(.success(""))
                 } else {
                     // Metadata alone isn't a delimiter. In fallback dictation
                     // it can corroborate punctuation already in the output.
@@ -147,7 +149,7 @@ final class TurnSpeech {
         deadline = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             guard let self, self.token == id else { return }
-            self.complete(.success(self.transcript.text))
+            self.complete(.failure(AIError.message(tr("turn_speech_interrupted"))))
         }
     }
 
@@ -273,6 +275,11 @@ final class TurnSpeech {
                 }
             }
             return nil
+        }
+
+        // An empty final callback can follow a nonempty draft. It confirms no text.
+        func confirmedText(for finalHypothesis: String) -> String {
+            finalHypothesis.contains(where: Self.spoken) ? text : ""
         }
 
         var result: Result<String, Error> {

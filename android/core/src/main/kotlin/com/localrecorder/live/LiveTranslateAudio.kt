@@ -22,7 +22,7 @@ class LiveTranslateAudioDecoder {
         if (event.final) {
             completed.add(item)
             val hadTail = tails.remove(item) != null
-            if (hadTail || event.incomplete) throw LiveTranslateException(LiveMessage.AudioIncomplete)
+            if (!event.discarded && (hadTail || event.incomplete)) throw LiveTranslateException(LiveMessage.AudioIncomplete)
             return null
         }
         val chunk = event.samples ?: throw LiveTranslateException(LiveMessage.AudioInvalidFormat)
@@ -63,7 +63,11 @@ class LiveTranslatePlaybackQueue(val timing: PlaybackTiming) {
                 buffers.getOrPut(id) { ByteArrayOutputStream() }.write(pcm)
                 bufferedBytes += pcm.size
             }
-            if (event.final) audioDone.add(id)
+            if (event.discarded) {
+                buffers.remove(id)?.let { bufferedBytes -= it.size() }
+                // A cancelled utterance remains a draft. Skip it when releasing later turns.
+                released.add(id)
+            } else if (event.final) audioDone.add(id)
         }
         val ready = mutableListOf<ByteArray>()
         for (source in transcripts.order) {

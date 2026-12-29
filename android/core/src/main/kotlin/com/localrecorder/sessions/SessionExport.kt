@@ -61,13 +61,20 @@ object SessionExport {
     }
 
     /** `声笺 yyyy-MM-dd HH-mm 标题.ext` (creation time); the title part is left out when it is empty. */
-    fun fileName(record: SessionRecord, format: ExportFormat, zone: ZoneId): String {
+    fun fileName(record: SessionRecord, format: ExportFormat, zone: ZoneId): String =
+        fileNameWithExtension(record, format.extension, zone)
+
+    /** `声笺 yyyy-MM-dd HH-mm 标题.m4a` (creation time); the title part is left out when it is empty. */
+    fun audioFileName(record: SessionRecord, zone: ZoneId): String =
+        fileNameWithExtension(record, "m4a", zone)
+
+    private fun fileNameWithExtension(record: SessionRecord, extension: String, zone: ZoneId): String {
         val replaced = buildString {
             record.title.forEach { c -> append(if (c in FILE_NAME_FORBIDDEN || c.code < 0x20 || c.code == 0x7F) '_' else c) }
         }
         val title = SessionText.strip(SessionText.prefix(SessionText.clean(replaced), FILE_TITLE_CODE_POINTS))
         val date = SessionText.stamp(record.createdAtMs, "yyyy-MM-dd HH-mm", zone)
-        return if (title.isEmpty()) "声笺 $date.${format.extension}" else "声笺 $date $title.${format.extension}"
+        return if (title.isEmpty()) "声笺 $date.$extension" else "声笺 $date $title.$extension"
     }
 
     /** The marker text before the rows of a later segment ("continue recording"). */
