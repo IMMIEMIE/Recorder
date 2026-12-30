@@ -1,0 +1,91 @@
+name: Translation acceptance
+
+on:
+  pull_request:
+    paths: &paths
+      - "android/**"
+      - "ios/**"
+      - "scripts/acceptance/**"
+      - "tests/acceptance/**"
+      - "tests/fixtures/**"
+      - "tests/mock_*_server.py"
+      - ".github/workflows/acceptance*.yml"
+      - ".github/workflows/release.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            os: ubuntu-latest
+          - platform: ios
+            os: macos-26
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        if: matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: matrix.platform == 'android'
+      - name: Run shared scenarios with production engine
+        run: python3 scripts/acceptance/run.py offline --platform ${{ matrix.platform }} --out acceptance-report
+      - name: Check classifier, budget, counterexamples and report comparison
+        if: always()
+        run: python3 -m unittest discover -s scripts/acceptance
+      - name: Exercise local WebSocket adapters and history
+        if: matrix.platform == 'ios'
+        run: python3 ios/Tests/run_engine_tests.py
+      - name: Enable KVM for Android UI tests
+        if: matrix.platform == 'android'
+        run: sudo chmod 666 /dev/kvm
+      - name: Compose split view
+        if: matrix.platform == 'android'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: android/gradlew -p android --max-workers=2 :app:connectedDebugAndroidTest
+      - name: iOS split view and audio regression tests
+        if: always() && !cancelled() && matrix.platform == 'ios'
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys
+          print(next(d["udid"] for runtime,ds in sorted(json.load(sys.stdin)["devices"].items(),reverse=True)
+                     if "iOS-" in runtime for d in ds if d["name"].startswith("iPhone")))')
+          xcodebuild -project ios/Shengjian.xcodeproj -scheme Shengjian \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            -only-testing:ShengjianTests/DialogueAcceptanceTests \
+            -only-testing:ShengjianTests/DuplexAudioTests test
+      - name: Summarize
+        if: always()
+        run: |
+          if test -f acceptance-report/report.md; then cat acceptance-report/report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-${{ matrix.platform }}
+          path: acceptance-report/report.*
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,68 @@
+name: Paid translation benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: Built-in profile and model
+        required: true
+        type: choice
+        options: [qwen, soniox]
+      mode:
+        description: One lane or two lanes
+        required: true
+        type: choice
+        options: [dialogue, single]
+      corpus:
+        description: Single mode supports fast only
+        required: true
+        type: choice
+        options: [fast, turns, overlap]
+      repeats:
+        description: 75 seconds per lane per run
+        required: true
+        type: choice
+        options: ['1', '2']
+      allow_billing:
+        description: Authorize up to 300 lane-seconds of paid API use
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    if: github.ref == 'refs/heads/main' && inputs.allow_billing
+    environment: acceptance-cloud
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Generate approved synthetic audio locally
+        env:
+          CORPUS: ${{ inputs.corpus }}
+        run: python3 scripts/acceptance/corpus.py "$CORPUS"
+      - name: Run timed JVM session
+        env:
+          PROVIDER: ${{ inputs.provider }}
+          MODE: ${{ inputs.mode }}
+          CORPUS: ${{ inputs.corpus }}
+          REPEATS: ${{ inputs.repeats }}
+          LIVETRANSLATE_API_KEY: ${{ inputs.provider == 'qwen' && secrets.QWEN_KEY || inputs.provider == 'soniox' && secrets.SONIOX_KEY || '' }}
+        run: |
+          python3 scripts/acceptance/run.py cloud --allow-billing --provider "$PROVIDER" \
+            --mode "$MODE" --corpus "$CORPUS" --repeats "$REPEATS" --out acceptance-report
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-cloud
+          path: acceptance-report/report.*
+          if-no-files-found: error
+          retention-days: 14

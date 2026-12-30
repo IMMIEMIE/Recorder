@@ -16,7 +16,15 @@ permissions:
   contents: write
 
 jobs:
+  acceptance:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/acceptance.yml
+    with:
+      ref: ${{ inputs.tag || github.ref }}
+
   android:
+    needs: acceptance
     runs-on: ubuntu-latest
     env:
       TAG: ${{ inputs.tag || github.ref_name }}

@@ -1,0 +1,10 @@
+[
+  ["We missed the early train because the station entrance was closed for repairs.", "车站", "请确认下一班火车的发车时间。", "train"],
+  ["The next train leaves at half past nine and arrives before lunch.", "午", "我们在二号站台见面。", "platform"],
+  ["Make sure you bring the blue folder and the receipts from the hotel.", "蓝", "我还需要带上护照吗？", "passport"],
+  ["Everyone needs a passport when they check in at the front desk.", "护照", "酒店已经安排了早餐。", "breakfast"],
+  ["Please call the driver and tell him to meet us outside the museum.", "博物馆", "司机刚刚给我发了短信。", "driver"],
+  ["If the weather gets worse we should move the meeting to tomorrow morning.", "明天", "天气预报说下午会下雨。", "rain"],
+  ["We can finish the budget discussion on the train before we get there.", "预算", "我把报告放在桌子上了。", "report"],
+  ["Please send a copy of the report to the team in London today.", "伦敦", "我需要确认一下邮箱地址。", "address"]
+]

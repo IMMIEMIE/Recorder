@@ -1,0 +1,20 @@
+{
+  "platform": "android",
+  "device_class": "replace-model",
+  "system_version": "replace-os",
+  "network_profile": "wifi-shaper-v1",
+  "provider": "qwen",
+  "model": "qwen3.8-livetranslate-flash-realtime",
+  "corpus_version": "fast-v1",
+  "package_sha256": "",
+  "checks": {
+    "A": {"recognition": null, "recording": null},
+    "B": {"both_captions": null, "waiting": null},
+    "C": {"order": null, "duplex": null},
+    "D": {"no_echo": null, "recording": null, "metrics": {}},
+    "E": {"recovery": null, "no_stale": null, "metrics": {}},
+    "F": {"interjection": null, "no_echo": null, "recording": null, "metrics": {}},
+    "route": {"wired": null, "bluetooth": null},
+    "system": {"system_audio": null, "mixed_audio": null}
+  }
+}
