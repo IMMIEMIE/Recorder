@@ -69,7 +69,7 @@ jobs:
           disable-animations: true
           script: android/gradlew -p android --max-workers=2 :app:connectedDebugAndroidTest
       - name: iOS split view and audio regression tests
-        if: matrix.platform == 'ios'
+        if: always() && !cancelled() && matrix.platform == 'ios'
         run: |
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys
           print(next(d["udid"] for runtime,ds in sorted(json.load(sys.stdin)["devices"].items(),reverse=True)

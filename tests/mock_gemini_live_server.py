@@ -5,9 +5,9 @@ import json
 import re
 import socket
 import struct
-import sys
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from mock_loopback_server import serve
 from urllib.parse import urlsplit
 
 
@@ -276,7 +276,4 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
 
-server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-with open(sys.argv[1], 'w') as output:
-    output.write(str(server.server_port))
-server.serve_forever()
+serve(Handler)

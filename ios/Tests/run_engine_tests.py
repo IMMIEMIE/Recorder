@@ -23,17 +23,18 @@ def server(name, tmp):
     port = tmp / f"{name}.port"
     process = subprocess.Popen([sys.executable, str(fixture), str(port)])
     try:
-        # On hosted macOS, HTTPServer can spend over five seconds resolving the
-        # local host name during bind. Keep this separate from engine timeouts.
+        # This bounds fixture startup only. Engine deadlines are unchanged.
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise RuntimeError(f"{name} server exited before startup")
-            if port.exists() and port.read_text().isdigit():
-                yield port.read_text()
+            value = port.read_text().strip() if port.exists() else ""
+            if value.isdigit() and 1 <= int(value) <= 65535:
+                print(f"Ready: {name}", flush=True)
+                yield value
                 return
             time.sleep(0.025)
-        raise TimeoutError(f"Could not start {name} server")
+        raise TimeoutError(f"Could not start {name} server (port file: {port.exists()}, chars: {len(value)})")
     finally:
         process.terminate()
         process.wait(timeout=5)
