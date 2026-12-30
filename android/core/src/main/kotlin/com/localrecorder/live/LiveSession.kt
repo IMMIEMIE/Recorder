@@ -24,6 +24,9 @@ data class SubtitleRow(
     val translationADone: Boolean = false,
     val translationB: String = "",
     val translationBDone: Boolean = false,
+    val audioEndMs: Long? = null,
+    /** Presentation only. Never promote a stale draft to a saved final. */
+    val dialogueSettled: Boolean = false,
 ) {
     /** A reopened v1 row has only its primary translation. Never show it on the wrong side. */
     fun unknownTranslation(side: String, language: String): String {
@@ -66,6 +69,7 @@ interface SpeechOutput {
 
     /** Plays out what is queued, then calls [done] (on any thread). */
     fun finish(done: () -> Unit)
+    fun setWriteFailureListener(failed: () -> Unit) {}
     fun stop()
 }
 
@@ -965,6 +969,13 @@ class LiveSession(
                 observeProgress(event.milliseconds)
             }
             is LiveSessionEvent.SpeechEnd -> {
+                val source = event.source ?: speaking.singleOrNull()
+                if (source != null && event.milliseconds > 0) {
+                    events.rows[source]?.let { row ->
+                        val end = audioPosition(event.milliseconds)
+                        if (end != null && end > (row.audioStartMs ?: Long.MIN_VALUE)) row.audioEndMs = end
+                    }
+                }
                 if (event.source == null) speaking.clear() else speaking.remove(event.source)
                 observeProgress(event.milliseconds)
             }
@@ -1295,7 +1306,7 @@ class LiveSession(
         val translation = events.translation(row)
         if (row.source.text.isEmpty() && translation.text.isEmpty()) return null
         return SubtitleRow(sourceRowKey(row.id), row.source.text, row.source.done, translation.text, translation.done,
-            targetLanguage = row.targetLanguage, audioStartMs = row.audioStartMs, languageSwitch = row.languageSwitch)
+            targetLanguage = row.targetLanguage, audioStartMs = row.audioStartMs, audioEndMs = row.audioEndMs, languageSwitch = row.languageSwitch)
     }
 
     /**

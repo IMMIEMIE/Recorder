@@ -34,6 +34,12 @@ class SpeechPlayer(
     private var track: AudioTrack? = null
     private var thread: Thread? = null
     private var onDrained: (() -> Unit)? = null
+    @Volatile private var writeFailure: (() -> Unit)? = null
+
+    override fun setWriteFailureListener(failed: () -> Unit) {
+        writeFailure = failed
+    }
+
     private var focus: AudioFocusRequest? = null
     @Volatile override var microphoneMayHearPlayback: Boolean? = null
         private set
@@ -116,6 +122,7 @@ class SpeechPlayer(
         active = false
         draining = false
         onDrained = null
+        writeFailure = null
         thread?.let {
             it.interrupt()
             it.join(500)
@@ -148,7 +155,7 @@ class SpeechPlayer(
                 var offset = 0
                 while (active && offset < data.size) {
                     val count = audio.write(data, offset, data.size - offset, AudioTrack.WRITE_NON_BLOCKING)
-                    if (count < 0) return
+                    if (count < 0) throw IllegalStateException("AudioTrack.write: $count")
                     offset += count
                     if (count == 0) Thread.sleep(10)
                 }
@@ -162,6 +169,8 @@ class SpeechPlayer(
             ) Thread.sleep(20)
             if (active) onDrained?.invoke()
         } catch (_: InterruptedException) {
+        } catch (_: RuntimeException) {
+            if (active) writeFailure?.invoke()
         }
     }
 }

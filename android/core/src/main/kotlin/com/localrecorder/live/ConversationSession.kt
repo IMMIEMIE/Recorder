@@ -36,6 +36,9 @@ class ConversationSession(
     @Volatile private var sinks = emptyList<Pair<(ByteArray) -> Unit, (String) -> Unit>>()
     private var capturingGroup: Group? = null
     private var microphone = false
+    internal val pendingDialogueSpeechCount get() = speaker.pendingCount
+    private var dialogueTimer: Cancellable? = null
+    private var dialogueDeadline: Long? = null
     private val activeServices = mutableSetOf<Lane>()
 
     private data class Mapped(val input: SubtitleRow, val output: SubtitleRow)
@@ -84,23 +87,27 @@ class ConversationSession(
 
         override fun transport(configuration: LiveTranslateConfig, listener: LiveTransport.Listener): LiveTransport {
             inbox = null
-            if (!group.mode.dialogue || !configuration.audioOutput) return platform.transport(configuration, listener)
+            if (!group.mode.dialogue) return platform.transport(configuration, listener)
             val audio = DialogueSpeechInbox()
             inbox = audio
             var connected = true
             val target = platform.transport(configuration, object : LiveTransport.Listener by listener {
                 override fun onEvent(event: LiveSessionEvent) {
                     if (!connected || inbox !== audio) return
-                    if (!mute && current === group) {
+                    if (configuration.audioOutput && !mute && !stopping && current === group) {
                         try {
                             when (event) {
                                 is LiveSessionEvent.Link -> audio.link(event.output, session.sourceRowKey(event.source))
-                                is LiveSessionEvent.Audio -> audio.audio(event)
+                                is LiveSessionEvent.Audio -> audio.audio(event)?.let { group.transcript?.cancel(index, it) }
                                 else -> Unit
                             }
                         } catch (error: LiveTranslateException) {
-                            interruptPlayback(error.liveMessage)
+                            notice(error.liveMessage)
                         }
+                    }
+                    if (event is LiveSessionEvent.SpeechEnd && event.discarded && event.source != null) {
+                        group.transcript?.cancel(index, session.sourceRowKey(event.source))
+                        refresh()
                     }
                     if (event !is LiveSessionEvent.Audio) listener.onEvent(event)
                     if (event is LiveSessionEvent.Audio && event.final || event is LiveSessionEvent.Link) refresh()
@@ -109,6 +116,11 @@ class ConversationSession(
             return object : LiveTransport by target {
                 override fun cancel() {
                     connected = false
+                    if (inbox === audio) {
+                        inbox = null
+                        group.transcript?.retireAudioAndDrafts()
+                        if (current === group) speaker.clearWaiting()
+                    }
                     target.cancel()
                 }
             }
@@ -195,6 +207,7 @@ class ConversationSession(
         try {
             if (old == null) capturingGroup = next
             if (old != null) {
+                old.transcript?.retireAudioAndDrafts()
                 speaker.stop()
                 old.lanes.forEach { it.session.stopPlayback() }
             }
@@ -247,7 +260,10 @@ class ConversationSession(
     fun updatePreferences(configuration: LiveTranslateConfig, autoReconnect: Boolean) {
         if (config.audioOutput != configuration.audioOutput) {
             mute = !configuration.audioOutput
-            if (mute) speaker.stop()
+            if (mute) {
+                current?.lanes?.forEach { it.inbox?.clear() }
+                speaker.stop()
+            }
         }
         config = configuration
         reconnect = autoReconnect
@@ -277,6 +293,7 @@ class ConversationSession(
         if (current == null || stopping) return
         pending?.cancel()
         stopping = true
+        speaker.clearWaiting()
         batch = true
         try {
             stopMicrophone()
@@ -297,11 +314,18 @@ class ConversationSession(
         speaker.stop()
         tailPlayer?.stopPlayback()
         tailPlayer = null
-        groups.flatMap { it.lanes }.forEach { it.session.stopPlayback() }
+        groups.flatMap { it.lanes }.forEach {
+            it.inbox?.clear()
+            it.session.stopPlayback()
+        }
         refresh()
     }
 
-    fun interruptPlayback(message: LiveMessage) { stopPlayback(); notice(message) }
+    fun interruptPlayback(message: LiveMessage) {
+        // A failed clip has already released its player; later sentences can still play.
+        if (message != LiveMessage.DialogueAudioPlayNotice) stopPlayback()
+        notice(message)
+    }
     fun interruptPlayback(message: String) = interruptPlayback(LiveMessage.Raw(message))
     fun notice(message: LiveMessage) { this.message = message; refresh() }
     fun notice(message: String) = notice(LiveMessage.Raw(message))
@@ -330,13 +354,34 @@ class ConversationSession(
 
     private fun render() {
         val active = current
-        if (!mute && active?.transcript != null) {
+        val transcript = active?.transcript
+        if (stopping) transcript?.retireAudioAndDrafts()
+        var deadline = transcript?.expireDrafts()
+        fun includeExpiry(time: Long?) {
+            if (time != null) deadline = minOf(deadline ?: Long.MAX_VALUE, time)
+        }
+        if (!mute && !stopping && transcript != null) {
             active.lanes.forEach { lane ->
                 val other = active.lanes.getOrNull(1 - lane.index)?.session?.snapshot?.state
-                lane.inbox?.release({ active.transcript.shouldPlay(lane.index, it,
-                    other == SessionState.RECORDING || other == SessionState.CONNECTING || other == SessionState.FINISHING) }) {
-                    if (!mute) speaker.enqueue(it, config.volume)
+                val healthy = other == SessionState.RECORDING || other == SessionState.CONNECTING || other == SessionState.FINISHING
+                lane.inbox?.release({ key ->
+                    val turn = transcript.utterance(lane.index, key)
+                    if (turn != null && speaker.stale(turn)) false else {
+                        includeExpiry(turn?.expiresAt)
+                        transcript.shouldPlay(lane.index, key, healthy)
+                    }
+                }) { key, pcm ->
+                    transcript.utterance(lane.index, key)?.let { speaker.enqueue(it, pcm, config.volume) }
                 }
+            }
+            speaker.drain()
+            includeExpiry(speaker.nextExpiry)
+        }
+        if (deadline != dialogueDeadline) {
+            dialogueTimer?.cancel()
+            dialogueDeadline = deadline
+            dialogueTimer = deadline?.let {
+                platform.schedule((it - platform.elapsedMs()).coerceAtLeast(0)) { refresh() }
             }
         }
         // Classifiers use an Android worker thread. Give final callbacks a bounded chance before

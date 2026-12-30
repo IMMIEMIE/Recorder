@@ -105,7 +105,8 @@ private struct DialoguePane: View {
                             .foregroundStyle(display.streamingPlaceholder ? .secondary : .primary)
                             .textSelection(.enabled)
                     } else {
-                        Text(row.translation.isEmpty ? tr("dialogue_translating_partner") : row.translation)
+                        let waiting = model.active && !row.dialogueSettled && !row.translationDone
+                        Text(row.translation.isEmpty ? (waiting ? tr("dialogue_translating_partner") : row.source) : row.translation)
                             .font(.title2.weight(.semibold)).textSelection(.enabled)
                     }
                 }
@@ -124,10 +125,10 @@ private struct DialoguePane: View {
         if !translated.isEmpty {
             return (translated, false)
         }
-        let done = rawDone || (a.isEmpty && b.isEmpty && row.translationDone)
+        let done = !model.active || row.dialogueSettled || rawDone || (a.isEmpty && b.isEmpty && row.translationDone)
         if done {
             let fallback = row.source.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (fallback.isEmpty ? tr("dialogue_translating_partner") : fallback, fallback.isEmpty)
+            return (fallback, false)
         }
         if !row.source.isEmpty {
             return (row.source, true)

@@ -318,7 +318,7 @@ internal class GeminiLiveTurnDecoder(private val audioOutput: Boolean) {
         if (audioOutput) {
             out += LiveSessionEvent.Audio(outputId, null, final = true, eventID = nextEventId(), discarded = !completed)
         }
-        out += LiveSessionEvent.SpeechEnd(currentAudioMs, nextEventId(), sourceId)
+        out += LiveSessionEvent.SpeechEnd(currentAudioMs, nextEventId(), sourceId, discarded = !completed)
         turnOpen = false
         sourceText = StringBuilder()
         translationText = StringBuilder()

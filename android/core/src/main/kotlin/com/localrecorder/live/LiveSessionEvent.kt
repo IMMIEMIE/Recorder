@@ -5,7 +5,11 @@ sealed interface LiveSessionEvent {
     val eventID: String?
     data class Link(val source: String, val output: String, override val eventID: String?) : LiveSessionEvent
     data class SpeechStart(val source: String, val milliseconds: Int, override val eventID: String?) : LiveSessionEvent
-    data class SpeechEnd(val milliseconds: Int, override val eventID: String?, val source: String? = null) : LiveSessionEvent
+    data class SpeechEnd(
+        val milliseconds: Int, override val eventID: String?, val source: String? = null,
+        /** The provider abandoned this turn and will never send final text. */
+        val discarded: Boolean = false,
+    ) : LiveSessionEvent
     /**
      * Non-final text is a delta appended to the item, unless [replace]: then it is the item's whole current text
      * (Soniox rewrites its non-final tokens on every response). Final text is always the whole text.

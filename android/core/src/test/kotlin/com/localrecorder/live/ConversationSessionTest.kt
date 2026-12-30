@@ -55,6 +55,7 @@ class ConversationSessionTest {
         val service = mutableListOf<Boolean>()
         var hardwareGate: Boolean? = null
         var onDrained: (() -> Unit)? = null
+        var writeFailed: (() -> Unit)? = null
         var capture: ((ByteArray) -> Unit)? = null
         var starts = 0
         var stops = 0
@@ -85,6 +86,7 @@ class ConversationSessionTest {
             override fun start(volume: Float) {}
             override fun append(pcm: ByteArray): Boolean { played += pcm.first(); return true }
             override fun finish(done: () -> Unit) { onDrained = done }
+            override fun setWriteFailureListener(failed: () -> Unit) { writeFailed = failed }
             override fun stop() {}
         }
         override fun sessionActive(active: Boolean) { service += active }
@@ -432,5 +434,183 @@ class ConversationSessionTest {
         assertEquals(listOf(true), d.service)
         assertTrue(d.engine.snapshot.rows.any { it.translation == "再见" && it.targetLanguage == "zh" })
         assertTrue(d.engine.snapshot.rows.any { it.translation == "Salut" && it.targetLanguage == "fr" })
+    }
+
+    private fun Device.dialogueTurn(n: Int, start: Int = n * 600, seconds: Int = 0) {
+        val (a, b) = sockets
+        a.words("a$n", start, "你好$n", "你好$n")
+        b.words("b$n", start + 10, "你好$n", "Hello $n")
+        if (seconds == 0) b.sound("b$n", n.toByte())
+        else {
+            val samples = ByteArray(48_000 * seconds) { n.toByte() }
+            b.listener.onEvent(LiveSessionEvent.Audio("b$n-out", samples, false, null))
+            b.listener.onEvent(LiveSessionEvent.Audio("b$n-out", null, true, null))
+        }
+    }
+
+    @Test fun newestTwoWaitWhileCurrentFinishesAndStaleAudioNeverStarts() {
+        val d = Device()
+        d.begin(voice = true)
+        repeat(11) { d.dialogueTurn(it + 1, seconds = 3) }
+        assertEquals(listOf<Byte>(1), d.played)
+        assertEquals(2, d.engine.pendingDialogueSpeechCount)
+        assertEquals(11, d.engine.snapshot.rows.count { it.translationDone })
+        d.advance(3_000)
+        d.onDrained!!.invoke()
+        assertEquals(listOf<Byte>(1, 10), d.played)
+        d.advance(3_000)
+        d.onDrained!!.invoke()
+        assertEquals(listOf<Byte>(1, 10), d.played)
+        assertEquals(0, d.engine.pendingDialogueSpeechCount)
+        d.dialogueTurn(12)
+        assertEquals(listOf<Byte>(1, 10, 12), d.played)
+    }
+
+    @Test fun lateEarlierAudioIsDiscardedEvenWhenLessThanFiveSecondsOld() {
+        val d = Device()
+        d.begin(voice = true)
+        val (a, b) = d.sockets
+        b.words("b1", 10, "你好", "Hello")
+        b.sound("b1", 1)
+        d.dialogueTurn(2)
+        d.onDrained!!.invoke()
+        a.words("a1", 0, "你好", "你好")
+        b.sound("b1", 1)
+        b.sound("b2", 2)
+        assertEquals(listOf<Byte>(2), d.played)
+        assertEquals(listOf("Hello", "Hello 2"), d.engine.snapshot.rows.map { it.translation })
+    }
+
+    @Test fun freshnessUsesCaptureEndAndMissingEndFallsBackToFirstFinal() {
+        for (late in listOf(0L, 1L)) {
+            val d = Device()
+            d.begin(voice = true)
+            val (a, b) = d.sockets
+            a.partial("a", 0, "你好")
+            b.partial("b", 0, "你好")
+            d.advance(8_000)
+            for ((socket, id) in listOf(a to "a", b to "b")) {
+                // First 100 ms chunk was captured at -100, so 8100 maps to 8000.
+                socket.listener.onEvent(LiveSessionEvent.SpeechEnd(8_100, null, id))
+            }
+            d.advance(1_000)
+            a.sourceOnly("a", 0, "你好")
+            b.sourceOnly("b", 0, "你好")
+            d.advance(4_000 + late)
+            b.sound("b", 1)
+            assertEquals(if (late == 0L) listOf<Byte>(1) else emptyList(), d.played)
+        }
+        val d = Device()
+        d.begin(voice = true)
+        val (a, b) = d.sockets
+        a.sourceOnly("a", 0, "你好")
+        b.sourceOnly("b", 0, "你好")
+        d.advance(20_000)
+        b.sound("b", 1)
+        assertTrue(d.played.isEmpty())
+    }
+
+    @Test fun missingFinalSettlesOnlyInPresentationAndLateFinalUsesSameKey() {
+        for (voice in listOf(true, false)) {
+            val d = Device()
+            d.begin(voice = voice)
+            val (a, b) = d.sockets
+            a.partial("a", 0, "你好", "你好")
+            b.partial("b", 10, "你好", "Hel")
+            val key = d.engine.snapshot.rows.single().key
+            d.advance(1_000)
+            d.dialogueTurn(2)
+            d.advance(1_999)
+            assertFalse(d.engine.snapshot.rows.first().dialogueSettled)
+            d.advance(1)
+            val old = d.engine.snapshot.rows.first()
+            assertTrue(old.dialogueSettled)
+            assertFalse(old.translationDone)
+            assertEquals("Hel", old.translation)
+            a.words("a", 0, "你好", "你好")
+            b.words("b", 10, "你好", "Hello")
+            val revised = d.engine.snapshot.rows.first()
+            assertEquals(key, revised.key)
+            assertEquals("Hello", revised.translation)
+            assertTrue(revised.translationDone)
+            assertEquals(2, d.engine.snapshot.rows.size)
+        }
+    }
+
+    @Test fun writerFailureTimeoutAndStopReleasePlaybackWithoutResurrectingOldClips() {
+        val d = Device()
+        d.begin(voice = true)
+        d.dialogueTurn(1)
+        val oldDone = d.onDrained!!
+        d.dialogueTurn(2)
+        d.writeFailed!!.invoke()
+        assertEquals(listOf<Byte>(1, 2), d.played)
+        oldDone()
+        assertTrue(d.engine.snapshot.playing)
+        d.advance(2_100)
+        assertFalse(d.engine.snapshot.playing)
+        d.dialogueTurn(3)
+        d.dialogueTurn(4)
+        d.engine.stop()
+        d.onDrained!!.invoke()
+        assertFalse(d.engine.snapshot.playing)
+        assertEquals(listOf<Byte>(1, 2, 3), d.played)
+    }
+
+    @Test fun oversizedUnlinkedAudioDoesNotStopFutureTurnsOrPlayEvictedSuffix() {
+        val d = Device()
+        d.begin(voice = true)
+        val b = d.sockets[1]
+        val packet = LiveSessionEvent.Audio("b1-out", ByteArray(MAX_PENDING_SPEECH_BYTES), false, null)
+        b.listener.onEvent(packet)
+        b.listener.onEvent(packet.copy(samples = byteArrayOf(9, 9)))
+        d.dialogueTurn(1)
+        d.dialogueTurn(2)
+        assertEquals(listOf<Byte>(2), d.played)
+    }
+
+    @Test fun disconnectOrLanguageChangeDoesNotReplayPreviousAudio() {
+        for (disconnect in listOf(true, false)) {
+            val d = Device()
+            d.begin(voice = true)
+            d.dialogueTurn(1, seconds = 3)
+            d.dialogueTurn(2)
+            val oldDone = d.onDrained!!
+            if (disconnect) {
+                d.sockets[1].listener.onEnd("offline", true)
+            } else {
+                d.engine.configure(true, "zh", "ja", "ja")
+                d.advance(1_000)
+            }
+            oldDone()
+            assertEquals(0, d.engine.pendingDialogueSpeechCount)
+            assertEquals(listOf<Byte>(1), d.played)
+            assertTrue(d.engine.snapshot.rows.any { it.translation == "Hello 2" })
+        }
+    }
+
+    @Test fun discardedDraftStopsWaitingEvenWithoutTranslatedAudio() {
+        val d = Device()
+        d.begin(voice = false)
+        val a = d.sockets.first()
+        a.partial("draft", 0, "你好", "Hel")
+        a.listener.onEvent(LiveSessionEvent.SpeechEnd(100, null, "draft", discarded = true))
+        assertTrue(d.engine.snapshot.rows.single().dialogueSettled)
+        assertFalse(d.engine.snapshot.rows.single().translationDone)
+    }
+
+    @Test fun equalCaptureOffsetsStillPairInLaneOrder() {
+        val d = Device()
+        d.begin(voice = true)
+        val (a, b) = d.sockets
+        a.words("a1", 100, "你好", "你好")
+        a.words("a2", 100, "再见", "再见")
+        b.words("b1", 100, "你好", "Hello")
+        b.words("b2", 100, "再见", "Bye")
+        b.sound("b1", 1)
+        b.sound("b2", 2)
+        d.onDrained!!.invoke()
+        assertEquals(listOf("你好" to "Hello", "再见" to "Bye"), d.engine.snapshot.rows.map { it.source to it.translation })
+        assertEquals(listOf<Byte>(1, 2), d.played)
     }
 }

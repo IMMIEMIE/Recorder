@@ -85,24 +85,47 @@ struct LiveTranslatePlaybackQueue {
 struct LiveTranslateReplayCache {
     private var decoder = LiveTranslateAudioDecoder()
     private var pending: [String: Data] = [:]
+    private var arrivalOrder: [String] = []
     private var done = RecentIDs()
     private var rejected = RecentIDs()
     private var finalized = RecentIDs()
     private var pendingBytes = 0
     private let capacity = 24_000 * 2 * 30
+
+    private mutating func take(_ id: String) -> Data? {
+        guard let bytes = pending.removeValue(forKey: id) else { return nil }
+        pendingBytes -= bytes.count
+        arrivalOrder.removeAll { $0 == id }
+        return bytes
+    }
+
     mutating func consume(_ event: [String: Any], transcripts: LiveTranslateEvents) -> [(String, Data)] {
         var clips: [(String, Data)] = []
         let id = event["item_id"] as? String ?? ""
         do {
             if let pcm = try decoder.consume(event), !rejected.contains(id) {
-                // Match the player's per-clip bound; never cache a truncated clip as replayable.
-                if (pending[id]?.count ?? 0) + pcm.count > 24000 * 2 * 30 || pendingBytes + pcm.count > capacity {
-                    pendingBytes -= pending.removeValue(forKey: id)?.count ?? 0; rejected.insert(id)
-                } else { pending[id, default: Data()].append(pcm); pendingBytes += pcm.count }
+                // A missing source/final cannot reserve the entire cache against later clips.
+                if (pending[id]?.count ?? 0) + pcm.count > capacity {
+                    _ = take(id)
+                    rejected.insert(id)
+                } else {
+                    if pending[id] == nil { arrivalOrder.append(id) }
+                    while pendingBytes + pcm.count > capacity || arrivalOrder.count > 200 {
+                        guard let oldest = arrivalOrder.first else { break }
+                        _ = take(oldest)
+                        rejected.insert(oldest)
+                        if oldest == id { break }
+                    }
+                    if !rejected.contains(id) {
+                        pending[id, default: Data()].append(pcm)
+                        pendingBytes += pcm.count
+                    }
+                }
             }
             if event["type"] as? String == "response.audio.done" { done.insert(id) }
         } catch {
-            pendingBytes -= pending.removeValue(forKey: id)?.count ?? 0; rejected.insert(id)
+            _ = take(id)
+            rejected.insert(id)
         }
         for source in transcripts.order {
             guard !finalized.contains(source), let row = transcripts.rows[source], row.source.done,
@@ -111,9 +134,9 @@ struct LiveTranslateReplayCache {
             finalized.insert(source)
             var pcm = Data()
             for output in row.outputs {
-                if let data = pending.removeValue(forKey: output) { pendingBytes -= data.count; pcm.append(data) }
+                if let data = take(output) { pcm.append(data) }
             }
-            guard !pcm.isEmpty, pcm.count <= min(capacity, 24000 * 2 * 30),
+            guard !pcm.isEmpty, pcm.count <= capacity,
                   row.outputs.allSatisfy({ !rejected.contains($0) }) else { continue }
             clips.append((source, pcm))
         }

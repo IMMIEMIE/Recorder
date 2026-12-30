@@ -12,6 +12,8 @@ final class TranslationAudio {
     var onError: (String) -> Void = { _ in }
     var onLevel: (Float) -> Void = { _ in }
     var onPlaybackChanged: (Bool) -> Void = { _ in }
+    var onPlaybackDrained: () -> Void = {}
+    var onPlaybackCancelled: () -> Void = {}
     var onBroadcastPicker: (Bool) -> Void = { _ in }
     var dialogue = false
 
@@ -283,24 +285,27 @@ final class TranslationAudio {
             if !wasPlaying { onPlaybackChanged(true) }
             return true
         } catch {
-            stopPlayback()
+            // The caller handles a failed start exactly once, via the return value.
+            stopPlayback(notifyCancellation: false)
             return false
         }
     }
 
     func setVolume(_ value: Float) { speaker.setVolume(value) }
 
-    func stopPlayback() {
+    func stopPlayback(notifyCancellation: Bool = true) {
         let playing = speaker.playing
         speaker.stop()
-        if playing { playbackEnded() }
+        if playing { playbackEnded(drained: false) }
         else { deactivateIfIdle() }
+        if notifyCancellation { onPlaybackCancelled() }
     }
 
-    private func playbackEnded() {
+    private func playbackEnded(drained: Bool = true) {
         lastSpeech = .now()
         onPlaybackChanged(false)
         deactivateIfIdle()
+        if drained { onPlaybackDrained() }
     }
 
     func stop() {

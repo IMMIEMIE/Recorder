@@ -117,6 +117,7 @@ struct EngineSmoke {
                 && !output.isEmpty
         }
         try check(output.count == 4800, "dialogue spoke twice or before finalization")
+        engine.dialoguePlaybackEnded()
         engine.stop()
         try await wait("dialogue finalization", engine: engine) { engine.state == .idle }
         try check(engine.rows.map(\.source) == ["Good morning.", "How are you today?"], "dialogue failed to merge the two lanes")
@@ -124,6 +125,180 @@ struct EngineSmoke {
         try check(engine.rows.map(\.translation) == ["大家早上好。", "你今天怎么样？"] && output.count == 9600,
                   "missing or duplicate dialogue output")
         print("PASS Gemini Live · two-way conversation and single receiver playback")
+    }
+
+    private final class TestLane: LiveTranslationSession {
+        var queuedAudioBytes = 0
+        var onReady: (() -> Void)?
+        var onEvent: ((LiveTranslationSessionEvent) -> Void)?
+        var onEnd: ((String?) -> Void)?
+        func start(configuration: LiveTranslateConfiguration, key: String, sessionID: String) throws { onReady?() }
+        func append(_ pcm: Data) -> Bool { true }
+        func finish() { onEnd?(nil) }
+        func cancel() {}
+    }
+
+    private static func dialogueTiming() throws {
+        var now: Int64 = 0
+        var lanes: [TestLane] = []
+        var played: [UInt8] = []
+        var stops = 0
+        var engine: TranslationEngine!
+        func start(voice: Bool = true) throws {
+            lanes.removeAll()
+            played.removeAll()
+            now = 0
+            engine = TranslationEngine(monitorNetwork: false, uptime: { now }) { _ in
+                let lane = TestLane()
+                lanes.append(lane)
+                return lane
+            }
+            engine.onPCM = { if let byte = $0.first { played.append(byte) } }
+            engine.onStopPlayback = { stops += 1 }
+            engine.start(configuration: .init(audioOutput: voice), key: "mock", dialogue: ("zh", "en"))
+            stops = 0
+            try check(lanes.count == 2 && engine.state == .recording, "dialogue failed to open both test lanes")
+        }
+        func text(_ n: Int, final: Bool = true, end: Int? = nil) {
+            for (index, lane) in lanes.enumerated() {
+                lane.onEvent?(.update(.init(segmentID: String(n), startSample: (n - 1) * 6400,
+                    endSample: end ?? n * 6400, source: "今天天气很好",
+                    translation: index == 0 ? "今天天气很好" : (final ? "Fine weather." : "Fine"),
+                    revision: 1, sourceDone: final, translationDone: final, committed: final)))
+            }
+        }
+        func clip(_ n: Int, seconds: Int = 3) {
+            lanes[1].onEvent?(.replayClip(segmentID: String(n), pcm: Data(repeating: UInt8(n), count: 48_000 * seconds)))
+        }
+        try start()
+        for n in 1...11 {
+            engine.append(Data(count: 12_800))
+            now += 400
+            text(n)
+        }
+        for n in 1...11 { clip(n) }
+        try check(played == [1] && engine.pendingDialogueSpeechCount == 2, "playback queue exceeded two")
+        now += 3_000
+        engine.dialoguePlaybackEnded()
+        try check(played == [1, 10], "older pending clips were not shed")
+        now += 3_000
+        engine.dialoguePlaybackEnded()
+        try check(played == [1, 10] && engine.rows.count == 11, "expired clip started or a caption was dropped")
+        engine.stop()
+
+        try start()
+        engine.append(Data(count: 25_600))
+        now = 800
+        text(1)
+        text(2)
+        clip(2)
+        engine.dialoguePlaybackEnded()
+        clip(1)
+        clip(2)
+        try check(played == [2], "late or duplicate clip released")
+        engine.stop()
+
+        for voice in [true, false] {
+            try start(voice: voice)
+            engine.append(Data(count: 25_600))
+            text(1, final: false)
+            let first = engine.rows.first?.id
+            text(2)
+            now = 2_999
+            engine.tick()
+            try check(engine.rows.first?.dialogueSettled == false, "draft settled early")
+            now += 1
+            engine.tick()
+            try check(engine.rows.first?.dialogueSettled == true && engine.rows.first?.committed == false,
+                      "old draft still waiting or persisted")
+            text(1)
+            try check(engine.rows.first?.id == first && engine.rows.first?.translation == "Fine weather.",
+                      "late final created or replaced a different row")
+            engine.stop()
+        }
+
+        for delay: Int64 in [5_000, 5_001] {
+            try start()
+            engine.append(Data(count: 8_000 * 32))
+            now = 9_000
+            text(1, end: 8_000 * 16)
+            now = 8_000 + delay
+            clip(1)
+            try check(played == (delay == 5_000 ? [1] : []), "long turn expiry must use capture end")
+            engine.stop()
+        }
+
+        try start()
+        engine.append(Data(count: 38_400))
+        text(1)
+        text(2)
+        clip(1, seconds: 1)
+        clip(2, seconds: 1)
+        now = 3_100
+        engine.tick()
+        try check(stops == 1 && played == [1, 2], "missing playback callback held the output")
+        text(3)
+        clip(3)
+        engine.stop()
+        engine.dialoguePlaybackEnded()
+        try check(played == [1, 2], "stop replayed the backlog")
+        try start()
+        engine.append(Data(count: 25_600))
+        text(1)
+        text(2)
+        clip(1)
+        clip(2)
+        lanes[1].onEnd?("offline")
+        engine.dialoguePlaybackEnded()
+        try check(played == [1] && engine.pendingDialogueSpeechCount == 0, "disconnect replayed backlog")
+        engine.stop()
+
+        try start()
+        engine.append(Data(count: 38_400))
+        text(1)
+        text(2)
+        clip(1)
+        clip(2)
+        engine.dialoguePlaybackCancelled()
+        engine.dialoguePlaybackEnded() // stale completion from the previous route
+        engine.tick()
+        try check(played == [1] && engine.pendingDialogueSpeechCount == 0, "headphone removal leaked queued audio")
+        text(3)
+        clip(3)
+        try check(played == [1, 3], "new speech did not recover after a route change")
+        engine.stop()
+
+        try start()
+        engine.append(Data(count: 38_400))
+        for n in 1...3 { text(n); clip(n) }
+        engine.dialoguePlaybackFailed()
+        engine.dialoguePlaybackEnded() // teardown must not trigger duplicate advancement
+        engine.tick()
+        try check(played == [1, 2] && engine.pendingDialogueSpeechCount == 1, "failed playback advanced twice")
+        engine.stop()
+
+        let pairs = DialogueTurns(("zh", "en"), identify: { _ in ["zh": 1] })
+        let first = pairs.observe(LiveRow(id: "a1", startMs: 100, source: "你好"), side: 0)
+        let second = pairs.observe(LiveRow(id: "a2", startMs: 100, source: "再见"), side: 0)
+        let b1 = pairs.observe(LiveRow(id: "b1", startMs: 100, source: "你好", translation: "Hello"), side: 1)
+        let b2 = pairs.observe(LiveRow(id: "b2", startMs: 100, source: "再见", translation: "Bye"), side: 1)
+        try check(first.id == b1.id && second.id == b2.id, "equal capture offsets crossed turn order")
+
+        var events = LiveTranslateEvents()
+        var cache = LiveTranslateReplayCache()
+        func packet(_ id: String, _ bytes: Data) -> [String: Any] {
+            ["type": "response.audio.delta", "item_id": id, "delta": bytes.base64EncodedString()]
+        }
+        _ = cache.consume(packet("orphan", Data(count: 30 * 48_000)), transcripts: events)
+        events.apply(["type": "input_audio_buffer.speech_stopped", "item_id": "s", "audio_end_ms": 800])
+        try check(events.rows["s"]?.endSample == 12_800, "lost Qwen sentence end")
+        events.apply(["type": "conversation.item.input_audio_transcription.completed", "item_id": "s", "transcript": "Hello"])
+        events.apply(["type": "conversation.item.created", "previous_item_id": "s", "item": ["id": "b", "role": "assistant"]])
+        events.apply(["type": "response.audio_transcript.done", "item_id": "b", "transcript": "你好"])
+        _ = cache.consume(packet("b", Data([9, 9])), transcripts: events)
+        let clips = cache.consume(["type": "response.audio.done", "item_id": "b"], transcripts: events)
+        try check(clips.first?.1 == Data([9, 9]), "orphaned audio blocked a fresh Qwen turn")
+        print("PASS iOS dialogue · burst, reorder, expiry, caption settlement, timeout, reconnect and stop")
     }
 
     static func main() async {
@@ -134,6 +309,11 @@ struct EngineSmoke {
         let ports = CommandLine.arguments.dropFirst().compactMap { UInt16($0) }
         guard ports.count == providers.count else { exit(2) }
         var failed = false
+        do { try dialogueTiming() }
+        catch {
+            print("FAIL iOS dialogue timing: \(error)")
+            failed = true
+        }
         do { try await sessionSmoke() }
         catch {
             print("FAIL iOS sessions: \(error)")

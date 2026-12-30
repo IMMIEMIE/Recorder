@@ -11,7 +11,11 @@ internal class DialogueTranscript(
     private val now: () -> Long,
     private val changed: () -> Unit,
 ) {
-    private class Turn(val key: String, val at: Long) {
+    private class Turn(val number: Int, val at: Long) {
+        val key = "turn:$number"
+        val speech = DialogueSpeechTurn(at, number)
+        var changedAt = 0L
+        var settled = false
         val sides = arrayOfNulls<SubtitleRow>(2)
         var display: SubtitleRow? = null
     }
@@ -30,15 +34,24 @@ internal class DialogueTranscript(
         if (row.marker.isNotEmpty() || (row.source.isBlank() && row.audioStartMs == null)) return
         val start = row.audioStartMs ?: now()
         val turn = byId[lane][row.key] ?: run {
-            val match = turns.asReversed().asSequence()
+            // Multiple provider turns can share a capture offset. Pair equal distances FIFO.
+            val match = turns.asSequence()
                 .filter { it.sides[lane] == null && abs(it.at - start) <= DialogueTurns.ALIGNMENT_WINDOW_MS }
                 .minByOrNull { abs(it.at - start) }
-            (match ?: Turn("turn:${sequence++}", start).also { fresh ->
-                val position = turns.binarySearchBy(start) { it.at }
-                turns.add(if (position >= 0) position + 1 else -position - 1, fresh)
+            (match ?: Turn(sequence++, start).also { fresh ->
+                val position = turns.indexOfLast { it.at <= start } + 1
+                turns.getOrNull(position - 1)?.speech?.nextStart = start
+                fresh.speech.nextStart = turns.getOrNull(position)?.at
+                turns.add(position, fresh)
             }).also { byId[lane][row.key] = it }
         }
-        if (row == turn.sides[lane]) return
+        val previous = turn.sides[lane]
+        if (row == previous) return
+        if (row.source != previous?.source || row.translation != previous.translation) turn.changedAt = now()
+        if (row.sourceDone && turn.speech.firstFinal == null) turn.speech.firstFinal = now()
+        if (row.audioEndMs != null && row.audioEndMs > turn.at) {
+            turn.speech.end = minOf(turn.speech.end ?: Long.MAX_VALUE, row.audioEndMs)
+        }
         turn.sides[lane] = row
         turn.display = null
         if (row.sourceDone && row.source.isNotBlank() && row.source !in detections) {
@@ -60,6 +73,42 @@ internal class DialogueTranscript(
             detections.keys.retainAll(visible)
             trimmed = true
         }
+    }
+
+    fun utterance(lane: Int, key: String): DialogueSpeechTurn? = byId[lane][key]?.speech
+
+    private fun settleDraft(turn: Turn) {
+        if (turn.settled) return
+        turn.settled = true
+        turn.display = null
+    }
+
+    fun cancel(lane: Int, key: String) {
+        byId[lane][key]?.let {
+            it.speech.discarded = true
+            settleDraft(it)
+        }
+    }
+
+    /** A lost connection cannot finish its old drafts. Other lanes may still update their text. */
+    fun retireAudioAndDrafts() {
+        for (turn in turns) {
+            turn.speech.discarded = true
+            if (turn.sides.any { it?.translationDone != true }) settleDraft(turn)
+        }
+    }
+
+    /** One wakeup for all old rows, including when no further server event arrives. */
+    fun expireDrafts(): Long? {
+        val time = now()
+        var next: Long? = null
+        for (turn in turns) {
+            if (turn === turns.last() || turn.settled || turn.sides.all { it?.translationDone == true }) continue
+            val deadline = turn.changedAt + 3_000
+            if (deadline <= time) settleDraft(turn)
+            else next = minOf(next ?: Long.MAX_VALUE, deadline)
+        }
+        return next
     }
 
     private fun laneInput(row: SubtitleRow?): DialogueTurns.LaneInput? {
@@ -121,6 +170,8 @@ internal class DialogueTranscript(
             translationADone = resolved.translationADone,
             translationB = resolved.translationB,
             translationBDone = resolved.translationBDone,
+            dialogueSettled = turn.settled && (!resolved.translationDone ||
+                (resolved.speaker == "unknown" && (!resolved.translationADone || !resolved.translationBDone))),
         )
     }
 
