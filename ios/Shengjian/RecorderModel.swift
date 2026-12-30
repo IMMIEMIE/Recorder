@@ -124,11 +124,15 @@ final class RecorderModel {
         refreshKeys()
         draft.reset(to: config.profile)
         engine.onChange = { [weak self] in self?.render() }
-        engine.onStopPlayback = { [weak self] in self?.audio.stopPlayback() }
+        engine.onStopPlayback = { [weak self] in self?.audio.stopPlayback(notifyCancellation: false) }
         engine.onPCM = { [weak self] data in
             guard let self, self.config.speechOutputActive else { return }
             if !self.audio.play(data, volume: self.config.volume) {
-                self.engine.stopPlayback()
+                if self.dialogue {
+                    self.engine.dialoguePlaybackFailed()
+                } else {
+                    self.engine.stopPlayback()
+                }
                 self.message = tr("err_playback_start_failed")
             }
         }
@@ -169,6 +173,8 @@ final class RecorderModel {
         }
         audio.onLevel = { [weak self] in self?.level = $0 }
         audio.onPlaybackChanged = { [weak self] in self?.playing = $0 }
+        audio.onPlaybackDrained = { [weak self] in self?.engine.dialoguePlaybackEnded() }
+        audio.onPlaybackCancelled = { [weak self] in self?.engine.dialoguePlaybackCancelled() }
         audio.onNotice = { [weak self] in self?.message = $0 }
         audio.onBroadcastPicker = { [weak self] in self?.showingBroadcast = $0 }
         captions.onError = { [weak self] in self?.message = $0 }

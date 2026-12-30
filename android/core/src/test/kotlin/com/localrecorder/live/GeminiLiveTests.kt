@@ -507,7 +507,7 @@ class GeminiLiveTests {
                         is LiveSessionEvent.Link -> inbox.link(event.output, event.source)
                         else -> Unit
                     }
-                    inbox.release({ true }) { spoken += it }
+                    inbox.release({ true }) { _, pcm -> spoken += pcm }
                 }
             }
             val partial = JSONObject("""{

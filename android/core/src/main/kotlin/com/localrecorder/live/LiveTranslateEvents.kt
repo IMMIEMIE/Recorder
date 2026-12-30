@@ -12,6 +12,7 @@ class LiveTranslateEvents {
         var seconds: Double = 0.0,
         val outputs: MutableList<String> = mutableListOf(),
         var audioStartMs: Long? = null,
+        var audioEndMs: Long? = null,
         var targetLanguage: String? = null,
         var languageSwitch: String? = null,
     )
@@ -84,6 +85,7 @@ class LiveTranslateEvents {
 
 /** Duplicates arrive close together, so remembering the most recent event IDs keeps hours-long sessions bounded. */
 internal class RecentIds(private val limit: Int = 4096) {
+    operator fun contains(id: String) = id in ids
     private val ids = object : LinkedHashMap<String, Unit>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?): Boolean = size > limit
     }

@@ -141,6 +141,7 @@ struct LiveTranslateEvents {
         var id: String
         var source = Part()
         var seconds: Double = 0
+        var endSample = 0
         var outputs: [String] = []
     }
     private(set) var rows: [String: Row] = [:]
@@ -177,6 +178,10 @@ struct LiveTranslateEvents {
         case "input_audio_buffer.speech_started":
             let offset = min(86_400_000, max(0, event["audio_start_ms"] as? Int ?? 0))
             ensure(id); rows[id]!.seconds = Double(offset) / 1000
+        case "input_audio_buffer.speech_stopped":
+            if let ms = event["audio_end_ms"] as? Int, ms > 0 {
+                ensure(id); rows[id]!.endSample = min(86_400_000, ms) * 16
+            }
         case "conversation.item.input_audio_transcription.delta":
             ensure(id)
             if !rows[id]!.source.done { rows[id]!.source.text += event["delta"] as? String ?? "" }

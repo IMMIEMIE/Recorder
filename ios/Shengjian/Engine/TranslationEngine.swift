@@ -99,6 +99,9 @@ final class TranslationEngine {
     private var muted = false
     private var pair: (String, String)?
     private var captured = 0
+    private var recordingStart: Int64 = 0
+    private var playbackDeadline: Int64?
+    var pendingDialogueSpeechCount: Int { lanes.first?.dialogue?.pendingCount ?? 0 }
     private var languageDue: Int64?
     private var monitor: NWPathMonitor?
     private var route: [NWInterface.InterfaceType]?
@@ -148,6 +151,8 @@ final class TranslationEngine {
         pair = dialogue
         reconnect = autoReconnect
         captured = 0
+        recordingStart = uptime()
+        playbackDeadline = nil
         muted = false
         languageDue = nil
         state = .connecting
@@ -155,6 +160,7 @@ final class TranslationEngine {
         if monitorNetwork { watchNetwork() }
         startGroup(planned: false)
         guard state != .idle else { return }
+        timer?.cancel()
         timer = Task { [weak self] in
             while !Task.isCancelled {
                 guard let delay = self?.nextTick else { return }
@@ -168,6 +174,10 @@ final class TranslationEngine {
         guard accepting else { return }
         state = .finishing
         languageDue = nil
+        if let dialogue = lanes.first?.dialogue {
+            dialogue.finish(allowTail: playbackDeadline == nil)
+            settleDrafts(dialogue, all: true)
+        }
         for lane in lanes {
             if lane.gap.reason == .languageSwitch, lane.gap.count > 0 {
                 if lane.transport != nil, offlineSince == nil {
@@ -191,6 +201,7 @@ final class TranslationEngine {
     }
 
     func stopPlayback() {
+        playbackDeadline = nil
         muted = true
         for lane in lanes {
             lane.transport?.stopAutomaticPlayback()
@@ -280,7 +291,12 @@ final class TranslationEngine {
     private func startGroup(planned: Bool, markLanguage: Bool = false) {
         languageDue = nil
         let old = lanes
-        let dialogue = pair.map { DialogueTurns($0) }
+        if let previous = old.first?.dialogue {
+            previous.clearAudio()
+            settleDrafts(previous, all: true)
+        }
+        playbackDeadline = nil
+        let dialogue = pair.map { DialogueTurns($0, now: { [uptime, recordingStart] in uptime() - recordingStart }) }
         let targets = pair.map { [$0.0, $0.1] } ?? [config.language]
         lanes = targets.enumerated().map { index, target in
             var active = pair.map { config.directed(from: index == 0 ? $0.1 : $0.0, to: target) } ?? config
@@ -389,7 +405,11 @@ final class TranslationEngine {
                               sourceDone: update.sourceDone, translationDone: update.translationDone,
                               committed: update.committed, incomplete: update.incomplete, targetLanguage: lane.targets[update.segmentID])
             if let dialogue = lane.dialogue {
+                if update.endSample > update.startSample && update.sourceDone {
+                    row.endMs = lane.timeline.milliseconds(for: update.endSample, fallback: captured)
+                }
                 row = dialogue.observe(row, side: lane.side)
+                if !active || state == .finishing { row.dialogueSettled = true }
                 guard !row.source.isEmpty || !row.translation.isEmpty || !row.translationA.isEmpty || !row.translationB.isEmpty else { return }
             }
             if let index = rows.lastIndex(where: { $0.id == row.id }) {
@@ -404,6 +424,7 @@ final class TranslationEngine {
                 }
                 insert(row)
             }
+            if let dialogue = lane.dialogue { settleDrafts(dialogue) }
             releaseSpeech()
         case .audio(let pcm):
             if active, !muted, lane.dialogue == nil { onPCM?(pcm) }
@@ -415,12 +436,11 @@ final class TranslationEngine {
                 return
             }
             notice = tr("err_dialogue_audio_pending_timeout")
-            stopPlayback()
         case .audioPending: return
         case .playbackWarning(let message):
             guard active else { return }
             notice = message
-            stopPlayback()
+            if lane.dialogue == nil { stopPlayback() }
         case .slowService(let slow): lane.slow = slow
         case .untranslatedAudio(let start, let end):
             marker(tr("marker_congestion", max(1, (end - start) / 16_000)))
@@ -431,7 +451,39 @@ final class TranslationEngine {
     private func releaseSpeech() {
         guard !muted, let dialogue = lanes.first?.dialogue else { return }
         let healthy = lanes.map { $0.state != .idle && $0.state != .reconnecting }
-        for clip in dialogue.release(healthy: healthy) where !muted { onPCM?(clip) }
+        if playbackDeadline != nil {
+            dialogue.prepare(healthy: healthy)
+        } else if let clip = dialogue.release(healthy: healthy).first {
+            playbackDeadline = uptime() + Int64(clip.count / 48) + 2_000
+            onPCM?(clip)
+        }
+    }
+
+    func dialoguePlaybackEnded() {
+        guard playbackDeadline != nil else { return }
+        playbackDeadline = nil
+        if accepting { releaseSpeech() }
+    }
+
+    func dialoguePlaybackCancelled() {
+        // A route change must not move a headphone queue onto the loudspeaker.
+        playbackDeadline = nil
+        lanes.first?.dialogue?.clearAudio()
+    }
+
+    func dialoguePlaybackFailed() {
+        playbackDeadline = nil
+        // Retry only on the next event or tick. Never recursively start another failed player.
+    }
+
+    @discardableResult
+    private func settleDrafts(_ dialogue: DialogueTurns, all: Bool = false) -> Bool {
+        let ids = dialogue.settleDrafts(all: all)
+        guard !ids.isEmpty else { return false }
+        for index in rows.indices where ids.contains(rows[index].id) {
+            rows[index].dialogueSettled = true
+        }
+        return true
     }
 
     private func marker(_ text: String, serviceChange: Bool = false) {
@@ -570,6 +622,10 @@ final class TranslationEngine {
         let firstAttempt = lane.state == .connecting
         let requested = lane.awaitingLanguage
         lane.close()
+        if accepting, let dialogue = lane.dialogue {
+            dialogue.clearAudio()
+            settleDrafts(dialogue, all: true)
+        }
         releaseSpeech()
         guard accepting else {
             if let message, error.isEmpty { error = message }
@@ -653,8 +709,23 @@ final class TranslationEngine {
     }
 
     func tick() {
-        guard state != .idle else { return }
         let now = uptime()
+        if let deadline = playbackDeadline, now >= deadline {
+            playbackDeadline = nil
+            onStopPlayback?()
+            notice = tr("err_playback_start_failed")
+            if accepting { releaseSpeech() }
+            onChange?()
+        }
+        guard state != .idle else {
+            if playbackDeadline == nil { timer?.cancel(); timer = nil }
+            return
+        }
+        if let dialogue = lanes.first?.dialogue {
+            dialogue.expireClips()
+            if playbackDeadline == nil && dialogue.pendingCount > 0 && accepting { releaseSpeech() }
+            if settleDrafts(dialogue) { onChange?() }
+        }
         if let offlineSince, now - offlineSince >= 60_000, accepting {
             error = tr("err_network_unavailable_stopped")
             lanes.forEach { $0.close() }
@@ -712,8 +783,10 @@ final class TranslationEngine {
         if lanes.allSatisfy({ $0.state == .idle }) {
             if retiring.isEmpty {
                 state = .idle
-                timer?.cancel()
-                timer = nil
+                if playbackDeadline == nil {
+                    timer?.cancel()
+                    timer = nil
+                }
                 monitor?.cancel()
                 monitor = nil
                 offlineSince = nil

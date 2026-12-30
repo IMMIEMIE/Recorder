@@ -20,6 +20,9 @@ struct LiveRow: Identifiable, Equatable {
     var translationADone = false
     var translationB = ""
     var translationBDone = false
+    var endMs: Int64?
+    // Presentation only. Never commit an unfinished translation to history.
+    var dialogueSettled = false
 }
 
 struct ScriptProfile: Equatable {
@@ -151,7 +154,23 @@ final class DialogueTurns {
         var sides: [LiveRow?] = [nil, nil]
         var hypotheses: [Distribution] = [[:], [:]]
         var played = false
-        init(startMs: Int64) { self.startMs = startMs }
+        var nextStart: Int64?
+        var firstFinal: Int64?
+        var endMs: Int64?
+        var changedAt: Int64 = 0
+        var settled = false
+        let sequence: Int
+        var order: (Int64, Int) { (startMs, sequence) }
+
+        init(startMs: Int64, sequence: Int) {
+            self.startMs = startMs
+            self.sequence = sequence
+        }
+
+        func expired(at time: Int64) -> Bool {
+            let end = endMs ?? min(nextStart ?? Int64.max, firstFinal ?? Int64.max)
+            return end < time - 5_000
+        }
     }
 
     private struct Decision {
@@ -169,15 +188,24 @@ final class DialogueTurns {
     private var byID: [String: Turn] = [:]
     private var clips: [String: Data] = [:]
     private var bytes = 0
+    private var sequence = 0
+    private var started: (Int64, Int)?
+    private var finishing = false
+    private var tail: Turn?
+    private var pending: [(turn: Turn, id: String)] = []
+    var pendingCount: Int { pending.count }
+    private let now: () -> Int64
 
     typealias Hypothesis = (language: String, confidence: Double)
     typealias Distribution = [String: Double]
     private let identify: (String) -> Distribution
 
-    init(_ pair: (String, String),
+    init(_ pair: (String, String), now: (() -> Int64)? = nil,
          identify: @escaping (String) -> Distribution = DialogueTurns.detectLanguages) {
         language = [pair.0, pair.1]
         self.identify = identify
+        let origin = ProcessInfo.processInfo.systemUptime
+        self.now = now ?? { Int64((ProcessInfo.processInfo.systemUptime - origin) * 1000) }
     }
 
     convenience init(_ pair: (String, String),
@@ -193,24 +221,31 @@ final class DialogueTurns {
         if let known = byID[update.id] {
             turn = known
         } else {
-            let candidates = turns.reversed().filter { $0.sides[side] == nil && abs($0.startMs - update.startMs) <= 250 }
+            // Equal sample offsets are common for fast consecutive Gemini turns. Pair ties FIFO.
+            let candidates = turns.filter { $0.sides[side] == nil && abs($0.startMs - update.startMs) <= 250 }
             if let match = candidates.min(by: { abs($0.startMs - update.startMs) < abs($1.startMs - update.startMs) }) {
                 turn = match
             } else {
-                turn = Turn(startMs: update.startMs)
-                turns.append(turn)
+                turn = Turn(startMs: update.startMs, sequence: sequence)
+                sequence += 1
+                let index = turns.lastIndex { $0.startMs <= update.startMs }.map { $0 + 1 } ?? 0
+                if index > 0 { turns[index - 1].nextStart = update.startMs }
+                if index < turns.count { turn.nextStart = turns[index].startMs }
+                turns.insert(turn, at: index)
                 if turns.count > 200 {
-                    for item in turns.removeFirst().sides.compactMap({ $0 }) {
-                        byID.removeValue(forKey: item.id)
-                        bytes -= clips.removeValue(forKey: item.id)?.count ?? 0
-                    }
+                    let oldest = turns.removeFirst()
+                    discardAudio(for: oldest)
+                    for item in oldest.sides.compactMap({ $0 }) { byID.removeValue(forKey: item.id) }
                 }
             }
-            byID[update.id] = turn
+            if turns.contains(where: { $0 === turn }) { byID[update.id] = turn }
         }
 
         let old = turn.sides[side]
         let row = update
+        if row.source != old?.source || row.translation != old?.translation { turn.changedAt = now() }
+        if row.sourceDone, turn.firstFinal == nil { turn.firstFinal = now() }
+        if let end = row.endMs, end > turn.startMs { turn.endMs = min(turn.endMs ?? Int64.max, end) }
         if row.source != old?.source || row.sourceDone != old?.sourceDone {
             if row.sourceDone {
                 turn.hypotheses[side] = Self.normalizeDistribution(identify(row.source))
@@ -221,7 +256,10 @@ final class DialogueTurns {
         turn.sides[side] = row
         // Interrupted Gemini source text will never finalize. Quarantine the whole turn
         // immediately, including clips delivered after this update.
-        if row.incomplete && !row.sourceDone { discardAudio(for: turn) }
+        if row.incomplete {
+            turn.settled = true
+            if !row.sourceDone { discardAudio(for: turn) }
+        }
 
         let decision = resolve(turn)
         let own = decision.sender ?? 0
@@ -275,33 +313,74 @@ final class DialogueTurns {
             translationA: translationA,
             translationADone: translationADone,
             translationB: translationB,
-            translationBDone: translationBDone
+            translationBDone: translationBDone,
+            endMs: turn.endMs,
+            dialogueSettled: turn.settled
         )
     }
 
-    /// A clip belongs to the receiving lane. Never leak the other lane's self-translation,
-    /// and never play translated audio when speaker attribution remains unknown.
+    /// Return only newly settled row IDs. Late text still updates the original row.
+    func settleDrafts(all: Bool = false) -> Set<String> {
+        let time = now()
+        var ids = Set<String>()
+        for turn in turns where !turn.settled {
+            guard all || (turn !== turns.last && time - turn.changedAt >= 3_000) else { continue }
+            turn.settled = true
+            if turn.sides.contains(where: { $0?.translationDone != true }) { ids.insert(turn.id) }
+        }
+        return ids
+    }
+
+    func finish(allowTail: Bool) {
+        // Some providers withhold the active utterance until finish(). Never replay an accumulated queue.
+        finishing = true
+        if allowTail, let last = turns.last, last.sides.contains(where: { $0?.sourceDone == false }) {
+            tail = last
+            if last.endMs == nil { last.endMs = now() }
+        }
+        for turn in turns where turn !== tail { discardAudio(for: turn) }
+    }
+
+    private func stale(_ turn: Turn) -> Bool {
+        (finishing && turn !== tail) || turn.played || turn.expired(at: now()) || (started.map { turn.order <= $0 } ?? false)
+    }
+
+    func expireClips() {
+        guard !clips.isEmpty else { return }
+        for turn in turns where !turn.played && stale(turn) { discardAudio(for: turn) }
+    }
+
+    /// Cache only complete clips and shed old ones under memory pressure.
     func store(_ pcm: Data, for id: String) -> Bool {
-        guard byID[id]?.played == false, clips[id] == nil else { return true }
-        guard bytes + pcm.count <= 24_000 * 2 * 30 else { return false }
+        guard let turn = byID[id], clips[id] == nil, !pcm.isEmpty else { return true }
+        guard !stale(turn) else { discardAudio(for: turn); return true }
+        let limit = 24_000 * 2 * 30
+        if bytes + pcm.count > limit {
+            for older in turns where older.order < turn.order && bytes + pcm.count > limit {
+                discardAudio(for: older)
+            }
+            guard bytes + pcm.count <= limit else { discardAudio(for: turn); return false }
+        }
         clips[id] = pcm
         bytes += pcm.count
         return true
     }
 
     private func discardAudio(for turn: Turn) {
+        pending.removeAll { $0.turn === turn }
         for row in turn.sides.compactMap({ $0 }) {
             bytes -= clips.removeValue(forKey: row.id)?.count ?? 0
         }
         turn.played = true
     }
 
-    func release(healthy: [Bool]) -> [Data] {
-        guard !clips.isEmpty else { return [] }
-        var output: [Data] = []
+    /// Re-evaluate both lanes before admission and again before playback.
+    func prepare(healthy: [Bool]) {
+        pending.removeAll(keepingCapacity: true)
+        guard !clips.isEmpty else { return }
         for turn in turns where !turn.played {
             let sides = turn.sides
-            if sides.contains(where: { $0?.incomplete == true && $0?.sourceDone == false }) {
+            if stale(turn) {
                 discardAudio(for: turn)
                 continue
             }
@@ -311,28 +390,32 @@ final class DialogueTurns {
             }) else { continue }
 
             let decision = resolve(turn)
-            if decision.sender == nil {
-                if decision.awaitingTieBreaker && healthy.allSatisfy({ $0 }) {
-                    continue
-                }
+            guard let sender = decision.sender else {
+                if decision.awaitingTieBreaker && healthy.allSatisfy({ $0 }) { continue }
                 discardAudio(for: turn)
                 continue
             }
 
-            let receiverID = decision.sender.flatMap { sides[1 - $0]?.id }
-            for row in sides.compactMap({ $0 }) where row.id != receiverID {
-                bytes -= clips.removeValue(forKey: row.id)?.count ?? 0
-            }
-            if let id = receiverID, let clip = clips.removeValue(forKey: id) {
-                output.append(clip)
-                turn.played = true
-                bytes -= clip.count
+            if let ownID = sides[sender]?.id { bytes -= clips.removeValue(forKey: ownID)?.count ?? 0 }
+            if let id = sides[1 - sender]?.id, clips[id] != nil {
+                pending.append((turn, id))
+                if pending.count > 2 { discardAudio(for: pending[0].turn) }
             }
         }
-        return output
+    }
+
+    /// Only send one sentence to hardware. Its completion will request the next one.
+    func release(healthy: [Bool]) -> [Data] {
+        prepare(healthy: healthy)
+        guard let next = pending.first, let clip = clips[next.id] else { return [] }
+        started = next.turn.order
+        for turn in turns where !turn.played && turn.order <= next.turn.order { discardAudio(for: turn) }
+        return [clip]
     }
 
     func clearAudio() {
+        for turn in turns { turn.played = true }
+        pending.removeAll()
         clips.removeAll()
         bytes = 0
     }

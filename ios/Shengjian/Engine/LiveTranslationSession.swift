@@ -164,7 +164,7 @@ final class QwenLiveTranslationSession: LiveTranslationSession {
             guard let row = events.rows[id] else { continue }
             let translated = events.translation(for: row)
             guard !row.source.text.isEmpty || !translated.text.isEmpty else { continue }
-            var update = LiveTranslationUpdate(segmentID: id, startSample: Int(row.seconds * 16000), endSample: 0,
+            var update = LiveTranslationUpdate(segmentID: id, startSample: Int(row.seconds * 16000), endSample: row.endSample,
                 source: row.source.text, translation: translated.text, revision: 0,
                 sourceDone: row.source.done, translationDone: translated.done, committed: translated.done)
             guard previousUpdates[id] != update else { continue }

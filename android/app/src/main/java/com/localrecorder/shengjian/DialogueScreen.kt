@@ -325,7 +325,7 @@ private fun DialoguePanel(
                     val sideTranslation = row.unknownTranslation(side, language)
                     sideTranslation.isNotBlank() || row.source.isNotBlank()
                 }
-                else -> row.translation.isNotBlank()
+                else -> row.translation.isNotBlank() || row.source.isNotBlank()
             }
         }
     }
@@ -371,7 +371,7 @@ private fun DialoguePanel(
                 )
             }
         } else {
-            val wasFollowing = list.firstVisibleItemIndex == 0
+            val wasFollowing = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0
             LaunchedEffect(visible.firstOrNull()?.key) { if (wasFollowing) list.scrollToItem(0) }
             val inspect = LocalInspectionMode.current
             LazyColumn(
@@ -390,12 +390,12 @@ private fun DialoguePanel(
                         val sideTranslation = row.unknownTranslation(side, language)
                         val sideDone = if (side == "A") row.translationADone else row.translationBDone
                         partnerText = sideTranslation.ifBlank { row.source }
-                        partnerDone = sideDone || !active || (row.translationDone && row.targetLanguage == language)
+                        partnerDone = sideDone || (row.translationDone && row.targetLanguage == language)
                     } else {
-                        partnerText = row.translation
+                        partnerText = row.translation.ifBlank { row.source }
                         partnerDone = row.translationDone
                     }
-                    val isLivePartner = !isOwnOriginal && !partnerDone
+                    val isLivePartner = active && !isOwnOriginal && !partnerDone && !row.dialogueSettled
                     Column(
                         Modifier.fillMaxWidth().then(if (inspect) Modifier else Modifier.animateItem()),
                         horizontalAlignment = if (isOwnOriginal) Alignment.End else Alignment.Start,
