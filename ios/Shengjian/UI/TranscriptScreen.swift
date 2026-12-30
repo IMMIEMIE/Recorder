@@ -5,6 +5,7 @@ struct TranscriptScreen: View {
     @State private var languageSheet = false
     @State private var copied = false
     @State private var copiedTask: Task<Void, Never>?
+    @AppStorage("audio.player.collapsed") private var audioPlayerCollapsed = false
     @Environment(\.verticalSizeClass) private var heightClass
 
     var body: some View {
@@ -24,7 +25,9 @@ struct TranscriptScreen: View {
                 SessionAudioPlayerBar(
                     session: selected,
                     store: model.library.store,
-                    player: model.audioPlayer
+                    player: model.audioPlayer,
+                    collapsed: $audioPlayerCollapsed,
+                    canCollapse: !rows.isEmpty
                 )
                 .id(selected.id)
                 .padding(.horizontal, 16)

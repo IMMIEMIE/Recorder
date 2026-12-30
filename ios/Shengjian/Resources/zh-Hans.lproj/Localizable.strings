@@ -500,6 +500,8 @@
 "audio_player_pause" = "暂停播放";
 "audio_player_speed" = "播放倍速";
 "audio_player_progress" = "播放进度";
+"audio_player_collapse" = "折叠录音播放器";
+"audio_player_expand" = "展开录音播放器";
 "audio_play_from_here" = "从此处播放";
 "audio_export_section" = "原始音频 (M4A)";
 "audio_export_save" = "保存 M4A";

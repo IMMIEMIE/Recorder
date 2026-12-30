@@ -765,6 +765,7 @@ private fun TranscriptScreen(
     var showLanguageSheet by rememberSaveable { mutableStateOf(false) }
     var showOverlayDialog by rememberSaveable { mutableStateOf(false) }
     val appearance = remember(context) { context.getSharedPreferences("appearance", android.content.Context.MODE_PRIVATE) }
+    var audioPlayerCollapsed by rememberSaveable { mutableStateOf(appearance.getBoolean("audioPlayerCollapsed", false)) }
     if (showOverlayDialog) {
         OverlayPermissionDialog(
             onDismiss = { showOverlayDialog = false },
@@ -962,6 +963,12 @@ private fun TranscriptScreen(
                             onCycleSpeed = controller::cycleAudioSpeed,
                             onSaveAudio = { onSaveAudio(viewedRecord) },
                             onShareAudio = { onShareAudio(viewedRecord) },
+                            collapsed = audioPlayerCollapsed,
+                            canCollapse = rows.isNotEmpty(),
+                            onToggleCollapsed = {
+                                audioPlayerCollapsed = !audioPlayerCollapsed
+                                appearance.edit().putBoolean("audioPlayerCollapsed", audioPlayerCollapsed).apply()
+                            },
                         )
                     }
                     if (!ui.hasKey && !active && rows.isEmpty() && viewedRecord?.hasAudio != true) {

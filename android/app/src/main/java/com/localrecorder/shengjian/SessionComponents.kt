@@ -8,16 +8,20 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -40,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -370,12 +375,34 @@ internal fun SessionAudioPlayerBar(
     onSaveAudio: () -> Unit,
     onShareAudio: () -> Unit,
     modifier: Modifier = Modifier,
+    collapsed: Boolean = false,
+    canCollapse: Boolean = true,
+    onToggleCollapsed: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val totalMs = playback.totalDurationMs.coerceAtLeast(1L)
+    val showCollapseToggle = canCollapse && onToggleCollapsed != null
+    val isCollapsed = collapsed && showCollapseToggle
     var draggingValue by remember(playback.sessionId) { mutableStateOf<Float?>(null) }
     var audioMenuExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(isCollapsed) {
+        if (isCollapsed) {
+            draggingValue = null
+            audioMenuExpanded = false
+        }
+    }
     val displayPositionMs = draggingValue?.toLong()?.coerceIn(0L, playback.totalDurationMs) ?: playback.positionMs
+    val progress = (displayPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    val timeLabel = "${SessionAudioTimeline.formatDuration(displayPositionMs)} / ${SessionAudioTimeline.formatDuration(playback.totalDurationMs)}"
+    val speedLabel = SessionAudioTimeline.formatSpeed(playback.speed)
+    val speedDesc = stringResource(R.string.audio_speed, speedLabel)
+    val nonDefaultSpeed = kotlin.math.abs(playback.speed - 1.0f) > 0.01f
+    val toggleLabel = stringResource(if (isCollapsed) R.string.audio_player_expand else R.string.audio_player_collapse)
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isCollapsed) 0f else 180f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "audioPlayerChevron",
+    )
 
     Surface(
         modifier = modifier
@@ -388,11 +415,26 @@ internal fun SessionAudioPlayerBar(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing)),
         ) {
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isCollapsed && onToggleCollapsed != null) {
+                            Modifier.clickable(
+                                role = Role.Button,
+                                onClickLabel = toggleLabel,
+                                onClick = onToggleCollapsed,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(
+                        horizontal = 12.dp,
+                        vertical = if (isCollapsed) 6.dp else 8.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -402,16 +444,58 @@ internal fun SessionAudioPlayerBar(
                         containerColor = colors.primaryContainer,
                         contentColor = colors.onPrimaryContainer,
                     ),
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(if (isCollapsed) 36.dp else 40.dp),
                 ) {
                     Icon(
                         painterResource(if (playback.isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow),
                         contentDescription = stringResource(if (playback.isPlaying) R.string.audio_pause else R.string.audio_play),
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(if (isCollapsed) 20.dp else 22.dp),
                     )
                 }
 
-                Column(Modifier.weight(1f)) {
+                if (isCollapsed) {
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (playback.isPlaying) {
+                            AnimatedEqualizer(colors.primary, Modifier.size(15.dp))
+                        } else {
+                            Glyph(R.drawable.ic_graphic_eq, Modifier.size(15.dp), tint = colors.primary)
+                        }
+                        Text(
+                            timeLabel,
+                            style = Design.caption.copy(
+                                fontFeatureSettings = "tnum",
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = if (playback.isPlaying) colors.onSurface else colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (nonDefaultSpeed) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.surfaceContainerLowest,
+                                border = BorderStroke(1.dp, colors.outlineVariant),
+                            ) {
+                                Text(
+                                    speedLabel,
+                                    style = Design.caption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        if (exportingAudio) {
+                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.8.dp)
+                        }
+                    }
+                } else {
                     Slider(
                         value = displayPositionMs.toFloat().coerceIn(0f, totalMs.toFloat()),
                         onValueChange = { draggingValue = it },
@@ -421,74 +505,105 @@ internal fun SessionAudioPlayerBar(
                             if (target != null) onSeek(target)
                         },
                         valueRange = 0f..totalMs.toFloat(),
-                        modifier = Modifier.fillMaxWidth().height(28.dp),
+                        modifier = Modifier.weight(1f).height(28.dp),
                     )
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                }
+
+                if (showCollapseToggle && onToggleCollapsed != null) {
+                    IconButton(
+                        onClick = onToggleCollapsed,
+                        modifier = Modifier.size(36.dp),
                     ) {
-                        Text(
-                            SessionAudioTimeline.formatDuration(displayPositionMs),
-                            style = Design.caption,
-                            color = colors.onSurfaceVariant,
-                        )
-                        Text(
-                            SessionAudioTimeline.formatDuration(playback.totalDurationMs),
-                            style = Design.caption,
-                            color = colors.onSurfaceVariant,
+                        Icon(
+                            painterResource(R.drawable.ic_expand_more),
+                            contentDescription = toggleLabel,
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp).rotate(chevronRotation),
                         )
                     }
                 }
+            }
 
-                val speedLabel = SessionAudioTimeline.formatSpeed(playback.speed)
-                val speedDesc = stringResource(R.string.audio_speed, speedLabel)
-                Surface(
-                    onClick = onCycleSpeed,
-                    shape = CircleShape,
-                    color = colors.surfaceContainerLowest,
-                    border = BorderStroke(1.dp, colors.outlineVariant),
-                    modifier = Modifier
-                        .heightIn(min = 34.dp)
-                        .semantics { contentDescription = speedDesc },
+            if (isCollapsed) {
+                val trackColor = colors.outlineVariant.copy(alpha = 0.35f)
+                val activeColor = colors.primary
+                Canvas(Modifier.fillMaxWidth().height(2.5.dp)) {
+                    drawRect(color = trackColor, size = size)
+                    if (progress > 0f) {
+                        drawRect(color = activeColor, size = Size(size.width * progress, size.height))
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = !isCollapsed,
+                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            speedLabel,
-                            style = Design.caption.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
+                    Text(
+                        timeLabel,
+                        style = Design.caption.copy(fontFeatureSettings = "tnum"),
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
 
-                Box {
-                    if (exportingAudio) {
-                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        }
-                    } else {
-                        IconButton(
-                            onClick = { audioMenuExpanded = true },
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Icon(
-                                painterResource(R.drawable.ic_share),
-                                contentDescription = stringResource(R.string.audio_export_section),
-                                tint = colors.onSurfaceVariant,
-                                modifier = Modifier.size(19.dp),
+                    Surface(
+                        onClick = onCycleSpeed,
+                        shape = CircleShape,
+                        color = colors.surfaceContainerLowest,
+                        border = BorderStroke(1.dp, colors.outlineVariant),
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .semantics { contentDescription = speedDesc },
+                    ) {
+                        Box(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                speedLabel,
+                                style = Design.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
-                    DropdownMenu(expanded = audioMenuExpanded, onDismissRequest = { audioMenuExpanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.save_audio_file)) },
-                            onClick = { audioMenuExpanded = false; onSaveAudio() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.share_audio_file)) },
-                            onClick = { audioMenuExpanded = false; onShareAudio() },
-                        )
+
+                    Box {
+                        if (exportingAudio) {
+                            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            }
+                        } else {
+                            IconButton(
+                                onClick = { audioMenuExpanded = true },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_share),
+                                    contentDescription = stringResource(R.string.audio_export_section),
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+                        DropdownMenu(expanded = audioMenuExpanded, onDismissRequest = { audioMenuExpanded = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.save_audio_file)) },
+                                onClick = { audioMenuExpanded = false; onSaveAudio() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.share_audio_file)) },
+                                onClick = { audioMenuExpanded = false; onShareAudio() },
+                            )
+                        }
                     }
                 }
             }

@@ -500,6 +500,8 @@
 "audio_player_pause" = "இயக்கத்தை இடைநிறுத்து";
 "audio_player_speed" = "இயக்க வேகம்";
 "audio_player_progress" = "இயக்க நிலை";
+"audio_player_collapse" = "ஒலி இயக்கியைச் சுருக்கு";
+"audio_player_expand" = "ஒலி இயக்கியை விரிவாக்கு";
 "audio_play_from_here" = "இங்கிருந்து இயக்கு";
 "audio_export_section" = "அசல் ஒலி (M4A)";
 "audio_export_save" = "M4A சேமி";

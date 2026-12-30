@@ -500,6 +500,8 @@
 "audio_player_pause" = "Pause playback";
 "audio_player_speed" = "Playback speed";
 "audio_player_progress" = "Playback progress";
+"audio_player_collapse" = "Collapse audio player";
+"audio_player_expand" = "Expand audio player";
 "audio_play_from_here" = "Play from here";
 "audio_export_section" = "Original Audio (M4A)";
 "audio_export_save" = "Save M4A";
