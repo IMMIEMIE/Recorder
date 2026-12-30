@@ -5,7 +5,6 @@ package com.localrecorder.live
 class ConversationSession(
     private val platform: SessionPlatform,
     private val identifyLanguage: (String, String, String, (Map<String, Double>) -> Unit) -> Unit,
-    private val shouldGateMicrophone: () -> Boolean = { true },
     private val onChange: (SessionSnapshot) -> Unit,
 ) {
     private data class Mode(val dialogue: Boolean, val a: String, val b: String, val target: String)
@@ -31,7 +30,7 @@ class ConversationSession(
     var snapshot = SessionSnapshot()
         private set
 
-    private val speaker = DialogueSpeaker(platform, shouldGateMicrophone, ::interruptPlayback, ::refresh)
+    private val speaker = DialogueSpeaker(platform, ::interruptPlayback, ::refresh)
     private val capturing = mutableMapOf<Lane, Pair<(ByteArray) -> Unit, (String) -> Unit>>()
     @Volatile private var sinks = emptyList<Pair<(ByteArray) -> Unit, (String) -> Unit>>()
     private var capturingGroup: Group? = null
@@ -122,9 +121,8 @@ class ConversationSession(
             if (!microphone) {
                 try {
                     platform.startCapture({ pcm ->
-                        val recipients = sinks
-                        val samples = if (speaker.gate) ByteArray(pcm.size) else pcm
-                        recipients.forEach { it.first(samples) }
+                        // The platform has already separated raw capture from any echo filtering.
+                        sinks.forEach { it.first(pcm) }
                     }, { error -> sinks.forEach { it.second(error) } })
                     microphone = true
                 } catch (error: Exception) {

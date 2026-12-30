@@ -18,6 +18,13 @@ final class SpeechOutputPlayer {
     private let stopWhenDrained: Bool
     var playing: Bool { queuedFrames > 0 }
 
+    /// Source-rate position, independent of queued buffers and the hardware sample rate.
+    var playedFrames: Int {
+        guard let node, let rendered = node.lastRenderTime,
+              let time = node.playerTime(forNodeTime: rendered), time.sampleRate > 0 else { return 0 }
+        return max(0, Int(Double(time.sampleTime) * Double(rate) / time.sampleRate))
+    }
+
     init(stopWhenDrained: Bool = true) {
         self.stopWhenDrained = stopWhenDrained
     }

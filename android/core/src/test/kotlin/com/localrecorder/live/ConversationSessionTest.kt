@@ -44,7 +44,6 @@ class ConversationSessionTest {
     }
 
     private class Device(
-        val loudspeaker: Boolean = true,
         val classifier: (String, String, String, (Map<String, Double>) -> Unit) -> Unit = { _, _, _, done -> done(emptyMap()) },
     ) : SessionPlatform {
         private data class Timer(val at: Long, val task: () -> Unit)
@@ -53,12 +52,11 @@ class ConversationSessionTest {
         val sockets = mutableListOf<Connection>()
         val played = mutableListOf<Byte>()
         val service = mutableListOf<Boolean>()
-        var hardwareGate: Boolean? = null
         var onDrained: (() -> Unit)? = null
         var capture: ((ByteArray) -> Unit)? = null
         var starts = 0
         var stops = 0
-        val engine = ConversationSession(this, classifier, { loudspeaker }) {}
+        val engine = ConversationSession(this, classifier) {}
         override fun elapsedMs() = now
         override fun post(block: () -> Unit) = block()
         override fun schedule(delayMs: Long, block: () -> Unit): Cancellable {
@@ -81,7 +79,6 @@ class ConversationSessionTest {
         override fun startCapture(onChunk: (ByteArray) -> Unit, onError: (String) -> Unit) { starts++; capture = onChunk }
         override fun stopCapture() { stops++; capture = null }
         override fun speech() = object : SpeechOutput {
-            override val microphoneMayHearPlayback get() = hardwareGate
             override fun start(volume: Float) {}
             override fun append(pcm: ByteArray): Boolean { played += pcm.first(); return true }
             override fun finish(done: () -> Unit) { onDrained = done }
@@ -142,39 +139,35 @@ class ConversationSessionTest {
         assertEquals(rows, d.engine.snapshot.rows)
     }
 
-    @Test fun quarantinesAudioUntilBothLanesAgreeAndMutesOnlyTheLoudspeakerInterval() {
-        for (gate in listOf(true, false)) {
-            val d = Device(loudspeaker = gate)
-            d.begin(voice = true)
-            val (a, b) = d.sockets
-            // Out-of-order audio, prior to linking or source-language identification.
-            b.sound("b1", 2)
-            a.sound("a1", 1)
-            b.words("b1", 10, "你好", "Hello")
-            assertTrue(d.played.isEmpty())
-            a.words("a1", 0, "你好", "你好")
-            assertEquals(listOf<Byte>(2), d.played)
-            d.speak()
-            assertEquals(if (gate) 0 else 7, a.chunks.last().first().toInt())
-            d.hardwareGate = !gate
-            d.speak()
-            assertEquals(if (gate) 7 else 0, b.chunks.last().first().toInt())
-            d.onDrained!!.invoke()
-            d.speak()
-            assertEquals(7, a.chunks.last().first().toInt())
-            b.sound("b2", 3)
-            a.sound("a2", 4)
-            b.words("b2", 800, "好", "Good")
-            a.words("a2", 805, "Good", "好")
-            // Conflicted turn keeps both translations for #86 display but NEVER plays audio.
-            assertEquals(listOf<Byte>(2), d.played)
-            val conflicted = d.engine.snapshot.rows.last()
-            assertEquals("unknown", conflicted.speaker)
-            assertEquals("好", conflicted.translationA)
-            assertEquals("Good", conflicted.translationB)
-            assertEquals("好", conflicted.translation)
-            assertEquals("zh", conflicted.targetLanguage)
-        }
+    @Test fun quarantinesAudioUntilBothLanesAgreeAndPreservesOverlappingSpeech() {
+        val d = Device()
+        d.begin(voice = true)
+        val (a, b) = d.sockets
+        // Out-of-order audio, prior to linking or source-language identification.
+        b.sound("b1", 2)
+        a.sound("a1", 1)
+        b.words("b1", 10, "你好", "Hello")
+        assertTrue(d.played.isEmpty())
+        a.words("a1", 0, "你好", "你好")
+        assertEquals(listOf<Byte>(2), d.played)
+        d.speak()
+        assertEquals(7, a.chunks.last().first().toInt())
+        assertArrayEquals(a.chunks.last(), b.chunks.last())
+        d.onDrained!!.invoke()
+        d.speak()
+        assertEquals(7, a.chunks.last().first().toInt())
+        b.sound("b2", 3)
+        a.sound("a2", 4)
+        b.words("b2", 800, "好", "Good")
+        a.words("a2", 805, "Good", "好")
+        // Conflicted turn keeps both translations for #86 display but NEVER plays audio.
+        assertEquals(listOf<Byte>(2), d.played)
+        val conflicted = d.engine.snapshot.rows.last()
+        assertEquals("unknown", conflicted.speaker)
+        assertEquals("好", conflicted.translationA)
+        assertEquals("Good", conflicted.translationB)
+        assertEquals("好", conflicted.translation)
+        assertEquals("zh", conflicted.targetLanguage)
     }
 
     @Test fun thirdLanguageRetainsDualTranslationsAndNeverPlaysAudio() {
