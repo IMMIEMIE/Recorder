@@ -39,7 +39,12 @@ def server(name, tmp):
 def main():
     with TemporaryDirectory(prefix="shengjian-engine-") as directory, ExitStack() as stack:
         tmp = Path(directory)
-        binary = tmp / "EngineSmoke"
+        replay = sys.argv[1:2] == ["--acceptance"]
+        binary = tmp / ("AcceptanceReplay" if replay else "EngineSmoke")
+        sources = ["AcceptanceReplay.swift"] if replay else ["EngineSmoke.swift", "SessionSmoke.swift"]
+        flags = []
+        if replay and "dialogueSettled" in (APP / "Engine/DialogueTurns.swift").read_text():
+            flags.append("-DFRESH_DIALOGUE")
         subprocess.run([
             "xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-DDEBUG",
             "-module-cache-path", str(tmp / "modules"), "-o", str(binary),
@@ -48,8 +53,11 @@ def main():
             *[str(APP / "Audio" / f"{name}.swift") for name in (
                 "RawAudioRecorder", "SessionAudioMerger", "SessionAudioRecovery", "SessionAudioTimeline",
             )],
-            str(HERE / "EngineSmoke.swift"), str(HERE / "SessionSmoke.swift"),
+            *flags, *[str(HERE / name) for name in sources],
         ], check=True)
+        if replay:
+            subprocess.run([str(binary), *sys.argv[2:]], timeout=90, check=True)
+            return
         names = ["livetranslate", "gemini_live", "volc_ast", "soniox"]
         ports = [stack.enter_context(server(name, tmp)) for name in names]
         subprocess.run([str(binary), *ports], timeout=90, check=True)

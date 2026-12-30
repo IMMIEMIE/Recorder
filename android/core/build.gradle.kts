@@ -47,3 +47,10 @@ tasks.register<JavaExec>("dialogueProbe") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass.set("com.localrecorder.live.DialogueProbeKt")
 }
+
+// Offline timelines and explicitly budgeted cloud runs share the test classpath.
+tasks.register<JavaExec>("acceptanceReplay") {
+    group = "verification"
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.localrecorder.live.AcceptanceReplayKt")
+}

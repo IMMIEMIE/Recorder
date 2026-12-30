@@ -1,0 +1,70 @@
+{
+  "Q1-normal": {
+    "series": {"count": 100, "interval": 600, "clip": 200},
+    "turns": [{"start": 60000, "end": 66900, "clip": 300}],
+    "expect": "all"
+  },
+  "Q1-burst": {
+    "series": {"count": 11, "interval": 600, "clip": 3000, "arrival": 6800},
+    "turns": [{"start": 40000, "end": 40500}],
+    "expect": [12]
+  },
+  "Q2-late": {
+    "turns": [{"start": 0, "end": 400, "arrival": 20000}, {"start": 700, "end": 1100, "duplicate": true}],
+    "expect": [2]
+  },
+  "Q2-boundary": {
+    "turns": [
+      {"start": 0, "end": 400, "arrival": 5400},
+      {"start": 5600, "end": 6000, "arrival": 11001},
+      {"start": 11200, "end": 11600, "missingEnd": true}
+    ],
+    "expect": [1, 3]
+  },
+  "Q3-voice": {
+    "turns": [{"start": 0, "end": 400, "draft": true, "finalAt": 8000}, {"start": 700, "end": 1100}],
+    "events": [[4300, "checkDraft", 1], [8200, "checkFinal", 1]],
+    "expect": [2]
+  },
+  "Q3-silent": {
+    "voice": false,
+    "turns": [{"start": 0, "end": 400, "draft": true}, {"start": 700, "end": 1100}],
+    "events": [[4300, "checkDraft", 1], [20000, "checkDraft", 1]],
+    "expect": []
+  },
+  "Q4-pressure": {
+    "events": [[100, "slow", 0], [2200, "recover", 0], [2700, "checkUplink", 0]],
+    "turns": [], "expect": []
+  },
+  "Q4-reconnect": {
+    "events": [[500, "disconnect", 0], [5800, "checkReconnect", 0]],
+    "turns": [{"start": 0, "end": 300}, {"start": 6000, "end": 6300}],
+    "expect": [1, 2]
+  },
+  "Q4-write": {
+    "platform": "android",
+    "events": [[100, "failWrite", 1]],
+    "turns": [{"start": 0, "end": 300}, {"start": 1300, "end": 1600}],
+    "expect": [2]
+  },
+  "Q4-timeout": {
+    "events": [[100, "hang", 1]],
+    "turns": [{"start": 0, "end": 300}, {"start": 10000, "end": 10300}],
+    "expect": [1, 2]
+  },
+  "Q5-duplex": {
+    "events": [[600, "headphones", 1], [900, "speaker", 1], [1700, "headphones", 1]],
+    "turns": [{"start": 0, "end": 400, "clip": 2000}],
+    "expect": [1]
+  },
+  "Q6-routing": {
+    "turns": [
+      {"start": 0, "end": 300, "laneGap": 200, "arrival": 500},
+      {"start": 800, "end": 1100, "side": "B", "laneGap": 200, "arrival": 1300},
+      {"start": 1600, "end": 1900, "side": "unknown"},
+      {"start": 2400, "end": 2700, "side": "third"},
+      {"start": 3200, "end": 3500, "side": "mixed"}
+    ],
+    "expect": [1, 2, 5]
+  }
+}
