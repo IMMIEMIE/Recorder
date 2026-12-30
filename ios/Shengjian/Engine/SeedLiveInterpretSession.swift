@@ -379,13 +379,7 @@ struct VolcAstFloat32PCMDecoder {
                 return .pcm(Data())
             }
             headerChecked = true
-            let isOgg = combined.withUnsafeBytes { ptr in
-                ptr[0] == Self.oggMagic[0]
-                    && ptr[1] == Self.oggMagic[1]
-                    && ptr[2] == Self.oggMagic[2]
-                    && ptr[3] == Self.oggMagic[3]
-            }
-            if isOgg {
+            if combined.starts(with: Self.oggMagic) {
                 invalidFormat = true
                 tail.removeAll(keepingCapacity: false)
                 return .invalidFormat
@@ -424,14 +418,12 @@ struct VolcAstFloat32PCMDecoder {
         let sampleCount = count / 4
         guard sampleCount > 0 else { return Data() }
         var out = Data(count: sampleCount * 2)
-        data.withUnsafeBytes { src in
-            out.withUnsafeMutableBytes { dst in
+        data.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+            out.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
                 for i in 0..<sampleCount {
                     let s = i * 4
-                    let bits = UInt32(src[s])
-                        | (UInt32(src[s + 1]) << 8)
-                        | (UInt32(src[s + 2]) << 16)
-                        | (UInt32(src[s + 3]) << 24)
+                    let word = src.loadUnaligned(fromByteOffset: s, as: UInt32.self)
+                    let bits = UInt32(littleEndian: word)
                     let int16 = floatToInt16(Float(bitPattern: bits))
                     let u = UInt16(bitPattern: int16)
                     let d = i * 2
