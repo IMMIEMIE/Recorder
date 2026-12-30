@@ -60,11 +60,9 @@ internal class DialogueSpeechInbox {
     }
 }
 
-/** Only one hardware player owns the output at once. finish() acknowledges the final *played*
- * sample before capture is unmuted on loudspeaker; headphones can continue full duplex. */
+/** Only one hardware player owns the output until its last sample has played. */
 internal class DialogueSpeaker(
     private val platform: SessionPlatform,
-    private val shouldGate: () -> Boolean,
     private val report: (LiveMessage) -> Unit,
     private val changed: () -> Unit,
 ) {
@@ -72,8 +70,6 @@ internal class DialogueSpeaker(
     private var queued = 0
     @Volatile private var current: SpeechOutput? = null
     private var volume = 0.8f
-    @Volatile private var gateFallback = false
-    val gate: Boolean get() = current?.let { it.microphoneMayHearPlayback ?: gateFallback } ?: false
     val playing get() = current != null
 
     fun setVolume(value: Float) {
@@ -97,7 +93,6 @@ internal class DialogueSpeaker(
         queued -= pcm.size
         try {
             val player = platform.speech()
-            gateFallback = shouldGate()
             current = player
             player.start(volume)
             if (!player.append(pcm)) throw LiveTranslateException(LiveMessage.DialogueAudioPlayError)

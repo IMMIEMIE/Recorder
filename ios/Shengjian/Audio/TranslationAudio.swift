@@ -13,7 +13,14 @@ final class TranslationAudio {
     var onLevel: (Float) -> Void = { _ in }
     var onPlaybackChanged: (Bool) -> Void = { _ in }
     var onBroadcastPicker: (Bool) -> Void = { _ in }
-    var dialogue = false
+    var dialogue = false {
+        didSet {
+            if !dialogue {
+                duplex = nil
+                speaker.setVolume(userVolume)
+            }
+        }
+    }
 
     var supportsSystemAudio: Bool {
         #if targetEnvironment(simulator)
@@ -46,6 +53,8 @@ final class TranslationAudio {
     private var mixer = AudioMixer()
     private var clock: DispatchSourceTimer?
     private let speaker = SpeechOutputPlayer()
+    private var duplex: DuplexAudio?
+    private var userVolume: Float = 1
     private var lastSpeech = DispatchTime(uptimeNanoseconds: 0)
     private var wantsBluetooth = false
     private var wantsEchoCancellation = false
@@ -221,14 +230,33 @@ final class TranslationAudio {
 
     private func receive(_ pcm: Data, fromSystem: Bool) {
         guard !pcm.isEmpty else { return }
-        // ReplayKit has no per-app audio exclusion. Suppress feedback there,
-        // and while a dialogue translation is audible on the loudspeaker.
-        let speaking = speaker.playing || .now() < lastSpeech + .milliseconds(160)
-        let mute = speaking && (fromSystem ? system?.includesOwnPlayback == true : dialogue && !hasHeadphones)
-        mixer.push(mute ? Data(count: pcm.count) : pcm, fromSystem: fromSystem)
+        // ReplayKit cannot exclude our app's output. Keep that system-source guard,
+        // but always pass the actual microphone samples to the level meter and recorder.
+        let muteSystem = fromSystem && system?.includesOwnPlayback == true &&
+            (speaker.playing || .now() < lastSpeech + .milliseconds(160))
+        mixer.push(muteSystem ? Data(count: pcm.count) : pcm, fromSystem: fromSystem)
         if mode == .microphone {
             while mixer.available >= AudioMixer.chunkBytes { emit(mixer.take()) }
         }
+    }
+
+    /// Only the recognition copy is eligible for suppression, after local recording.
+    func recognitionPCM(_ pcm: Data) -> Data {
+        guard let duplex, userVolume > 0 else { return pcm }
+        let audible = speaker.playing || .now() < lastSpeech + .milliseconds(160)
+        let previous = duplex.ducking
+        let result = duplex.capture(pcm, playedFrames: speaker.playing ? speaker.playedFrames : Int.max,
+                                    loudspeaker: audible && !hasHeadphones)
+        if previous != duplex.ducking { speaker.setVolume(playbackVolume) }
+        if !audible { self.duplex = nil }
+        return result
+    }
+
+    private var playbackVolume: Float {
+        guard dialogue, mode == .microphone, !hasHeadphones else { return userVolume }
+        if duplex?.ducking == true { return userVolume * 0.20 }
+        let echo = micEngine?.inputNode.isVoiceProcessingEnabled == true || session.isEchoCancelledInputEnabled
+        return echo ? userVolume : userVolume * 0.60
     }
 
     private func startClock() {
@@ -262,6 +290,8 @@ final class TranslationAudio {
         system = nil
         releaseMicrophone()
         while mixer.available >= 2 { emit(mixer.take(flushing: true)) }
+        duplex = nil
+        speaker.setVolume(userVolume)
         mixer = AudioMixer()
         onLevel(0)
         deactivateIfIdle()
@@ -277,9 +307,14 @@ final class TranslationAudio {
                 observeAudioChanges()
             }
             let wasPlaying = speaker.playing
-            try speaker.append(pcm, sampleRate: sampleRate, volume: volume) { [weak self] in
+            userVolume = volume
+            if !wasPlaying {
+                duplex = dialogue && mode == .microphone && sampleRate == 24_000 ? DuplexAudio() : nil
+            }
+            try speaker.append(pcm, sampleRate: sampleRate, volume: playbackVolume) { [weak self] in
                 self?.playbackEnded()
             }
+            duplex?.appendPlayback(pcm)
             if !wasPlaying { onPlaybackChanged(true) }
             return true
         } catch {
@@ -288,10 +323,14 @@ final class TranslationAudio {
         }
     }
 
-    func setVolume(_ value: Float) { speaker.setVolume(value) }
+    func setVolume(_ value: Float) {
+        userVolume = value
+        speaker.setVolume(playbackVolume)
+    }
 
     func stopPlayback() {
         let playing = speaker.playing
+        duplex = nil
         speaker.stop()
         if playing { playbackEnded() }
         else { deactivateIfIdle() }
@@ -344,6 +383,7 @@ final class TranslationAudio {
                       self.hasHeadphones != self.inputHasHeadphones else { return }
                 if self.inputHasHeadphones { self.stopPlayback() }
                 self.rebuildMicrophone(announce: true)
+                self.speaker.setVolume(self.playbackVolume)
             }
         })
         observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) { [weak self] note in

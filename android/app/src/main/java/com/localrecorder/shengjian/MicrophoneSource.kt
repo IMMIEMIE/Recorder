@@ -12,13 +12,13 @@ import com.localrecorder.live.LiveTranslateException
 
 /**
  * 16 kHz mono PCM16 from the microphone, delivered in 100 ms chunks on a dedicated thread.
- * [communication] selects the voice-call path with echo cancellation, for when translated speech
- * plays from the loudspeaker or a Bluetooth headset ([preferredDevice]) is the input.
+ * Prefer the speech-recognition path and attach AEC independently. Keep the call path
+ * for Bluetooth headset input, or as a fallback when explicit AEC is unavailable.
  */
 class MicrophoneSource(
     private val onChunk: (ByteArray) -> Unit,
     private val onError: (LiveMessage) -> Unit,
-    private val communication: Boolean = false,
+    private val loudspeaker: Boolean = false,
     private val preferredDevice: AudioDeviceInfo? = null,
 ) {
     @Volatile private var running = false
@@ -37,17 +37,33 @@ class MicrophoneSource(
         val rate = LiveTranslateConfig.INPUT_SAMPLE_RATE
         val minimum = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (minimum <= 0) throw LiveTranslateException(LiveMessage.MicUnsupported)
-        val recorder = AudioRecord(
-            if (communication) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
-            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, CHUNK_BYTES * 4),
+        fun open(source: Int) = AudioRecord(
+            source, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+            maxOf(minimum, CHUNK_BYTES * 4),
         )
+        val headset = preferredDevice != null
+        var recorder = open(if (headset) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        if (loudspeaker && !headset) {
+            if (recorder.state == AudioRecord.STATE_INITIALIZED) echoCanceler = enableEchoCanceler(recorder.audioSessionId)
+            if (!echoCancelled) {
+                // Only retry before starting capture. Never reopen a live recorder just to change AEC.
+                recorder.release()
+                recorder = open(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            }
+        }
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
             throw LiveTranslateException(LiveMessage.MicOpenPermissionOrBusy)
         }
         preferredDevice?.let(recorder::setPreferredDevice)
-        if (communication) echoCanceler = enableEchoCanceler(recorder.audioSessionId)
-        recorder.startRecording()
+        if (loudspeaker && !echoCancelled) echoCanceler = enableEchoCanceler(recorder.audioSessionId)
+        try {
+            recorder.startRecording()
+        } catch (e: RuntimeException) {
+            releaseEffects()
+            recorder.release()
+            throw e
+        }
         if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
             releaseEffects()
             recorder.release()
@@ -93,13 +109,25 @@ class MicrophoneSource(
         recorder.release()
     }
 
+    /** Main thread. The output track's actual route supersedes the initial device list. */
+    fun setEchoCancellation(enabled: Boolean): Boolean {
+        val recorder = record ?: return false
+        if (!enabled) releaseEffects()
+        else if (!echoCancelled) echoCanceler = enableEchoCanceler(recorder.audioSessionId)
+        return echoCancelled
+    }
+
     /** Best effort: many devices already cancel echo on the voice-call path. */
     private fun enableEchoCanceler(session: Int): AcousticEchoCanceler? {
         try {
             if (!AcousticEchoCanceler.isAvailable()) return null
             val effect = AcousticEchoCanceler.create(session) ?: return null
-            effect.enabled = true
-            if (effect.enabled) return effect
+            try {
+                effect.enabled = true
+                if (effect.enabled) return effect
+            } catch (_: RuntimeException) {
+                // An unsupported route can reject the effect even after creation.
+            }
             effect.release()
         } catch (_: Exception) {
         }

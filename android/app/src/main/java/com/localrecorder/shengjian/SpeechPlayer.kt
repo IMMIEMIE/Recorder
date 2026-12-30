@@ -7,6 +7,8 @@ import android.media.AudioManager
 import android.media.AudioRouting.OnRoutingChangedListener
 import android.media.AudioTrack
 import android.os.Handler
+import com.localrecorder.live.AudioSourceMode
+import com.localrecorder.live.DuplexAudio
 import com.localrecorder.live.LiveTranslateConfig
 import com.localrecorder.live.MAX_PENDING_SPEECH_BYTES
 import com.localrecorder.live.SpeechOutput
@@ -16,14 +18,16 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Plays 24 kHz mono PCM16 translated speech with at most 30 s queued.
- * Writes are non-blocking so stop() always returns promptly. Other apps are ducked while it is
- * active; [onFocusLost] runs on [handler] when a call or another player takes the output.
+ * Writes are non-blocking. While capturing system audio, do not ask the source app to duck.
+ * [onFocusLost] runs on [handler] when a call interrupts playback.
  * [voiceRoute] plays through the voice-call path, which a Bluetooth headset microphone requires.
  */
 class SpeechPlayer(
     private val manager: AudioManager,
     private val handler: Handler,
     private val voiceRoute: Boolean,
+    private val captureMode: AudioSourceMode,
+    private val setEchoCancellation: (Boolean) -> Boolean,
     private val onFocusLost: () -> Unit,
     private val onStopped: () -> Unit,
 ) : SpeechOutput {
@@ -31,22 +35,78 @@ class SpeechPlayer(
     private val queuedBytes = AtomicInteger()
     @Volatile private var active = false
     @Volatile private var draining = false
-    private var track: AudioTrack? = null
+    @Volatile private var track: AudioTrack? = null
     private var thread: Thread? = null
     private var onDrained: (() -> Unit)? = null
     private var focus: AudioFocusRequest? = null
+    private val duplex = if (captureMode == AudioSourceMode.MICROPHONE) DuplexAudio() else null
     @Volatile override var microphoneMayHearPlayback: Boolean? = null
         private set
+    private val loudspeaker get() = microphoneMayHearPlayback ?: !voiceRoute
+    @Volatile private var userVolume = 0f
+    private var hasAEC = false
+    private var ducking = false
+    private var previousHead = 0L // capture thread only
     private val routeListener = OnRoutingChangedListener { output ->
-        if (output === track) updateRoute(track)
+        track?.takeIf { it === output }?.let(::updateRoute)
     }
 
-    private fun updateRoute(audio: AudioTrack?) {
-        microphoneMayHearPlayback = audio?.routedDevice?.let { !AudioRouting.isHeadphoneOutput(it) }
+    private fun updateRoute(audio: AudioTrack) {
+        microphoneMayHearPlayback = audio.routedDevice?.let { !AudioRouting.isHeadphoneOutput(it) }
+        if (!loudspeaker) ducking = false
+        if (captureMode.usesMicrophone) hasAEC = setEchoCancellation(loudspeaker)
+        applyVolume()
     }
 
     override fun setVolume(volume: Float) {
-        track?.setVolume(volume.coerceIn(0f, 1f))
+        userVolume = volume.coerceIn(0f, 1f)
+        applyVolume()
+    }
+
+    private fun applyVolume() {
+        val gain = when {
+            !loudspeaker || !captureMode.usesMicrophone -> 1f
+            ducking -> 0.20f
+            !hasAEC -> 0.60f
+            else -> 1f
+        }
+        track?.setVolume(userVolume * gain)
+    }
+
+    /** Capture thread. Never mask the system portion of mixed input. */
+    fun recognitionPCM(pcm: ByteArray): ByteArray {
+        val filter = duplex ?: return pcm
+        val audio = track ?: return pcm
+        if (!active) return pcm
+        val head = try {
+            audio.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        } catch (_: IllegalStateException) {
+            return pcm // The session thread released this player.
+        }
+        val playing = head != previousHead
+        previousHead = head
+        val wasDucked = filter.ducking
+        val result = filter.capture(pcm, head, loudspeaker && playing && userVolume > 0f)
+        val shouldDuck = filter.ducking
+        if (wasDucked != shouldDuck) handler.post {
+            if (active && audio === track) {
+                ducking = shouldDuck && loudspeaker
+                applyVolume()
+            }
+        }
+        return result
+    }
+
+    // System capture must coexist with the source player. Without a focus request, watch
+    // for incoming calls explicitly, including on API 29/30 without a mode-change listener.
+    private val checkInterruption = object : Runnable {
+        override fun run() {
+            if (!active) return
+            when (manager.mode) {
+                AudioManager.MODE_IN_CALL, AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_COMMUNICATION -> onFocusLost()
+                else -> handler.postDelayed(this, 250)
+            }
+        }
     }
 
     override fun start(volume: Float) {
@@ -69,20 +129,23 @@ class SpeechPlayer(
             .setBufferSizeInBytes(maxOf(minimum, rate * 2 / 5))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        audio.setVolume(volume.coerceIn(0f, 1f))
         track = audio
+        setVolume(volume)
         audio.addOnRoutingChangedListener(routeListener, handler)
         audio.play()
         updateRoute(audio)
         // A refused request (e.g. during a call) still lets subtitles work; the call silences the output anyway.
-        focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-            .setAudioAttributes(attributes)
-            .setOnAudioFocusChangeListener({ change ->
-                if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) onFocusLost()
-            }, handler)
-            .build()
-            .also(manager::requestAudioFocus)
+        if (!captureMode.usesSystemAudio) {
+            focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(attributes)
+                .setOnAudioFocusChangeListener({ change ->
+                    if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) onFocusLost()
+                }, handler)
+                .build()
+                .also(manager::requestAudioFocus)
+        }
         active = true
+        if (captureMode.usesSystemAudio) handler.post(checkInterruption)
         draining = false
         thread = Thread({ writeLoop(audio) }, "speech-player").also { it.start() }
     }
@@ -92,6 +155,7 @@ class SpeechPlayer(
         if (!active || draining) return false
         if (queuedBytes.get() + pcm.size > MAX_PENDING_SPEECH_BYTES) return false
         queuedBytes.addAndGet(pcm.size)
+        duplex?.appendPlayback(pcm)
         queue.put(pcm)
         return true
     }
@@ -114,6 +178,7 @@ class SpeechPlayer(
         focus?.let(manager::abandonAudioFocusRequest)
         focus = null
         active = false
+        handler.removeCallbacks(checkInterruption)
         draining = false
         onDrained = null
         thread?.let {
@@ -132,6 +197,7 @@ class SpeechPlayer(
         }
         track = null
         microphoneMayHearPlayback = null
+        ducking = false
         queue.clear()
         queuedBytes.set(0)
     }

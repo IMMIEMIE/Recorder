@@ -343,7 +343,7 @@ final class RecorderModel {
     /// Shared 16 kHz mono PCM16 tap for microphone, system audio, mixed input and face-to-face sessions.
     func ingestCapturedPCM(_ pcm: Data) {
         rawRecorder.append(pcm)
-        engine.append(pcm)
+        engine.append(audio.recognitionPCM(pcm))
     }
 
     private func startRawAudioIfEnabled() {

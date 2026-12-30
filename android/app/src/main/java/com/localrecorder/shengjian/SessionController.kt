@@ -169,7 +169,7 @@ class SessionController(private val context: Context) : SessionPlatform {
     private var releasingProjection = false
     private var recordingCallbackRegistered = false
     private var activeCaptureMode = AudioSourceMode.MICROPHONE
-    private var player: SpeechPlayer? = null
+    @Volatile private var player: SpeechPlayer? = null
     private var tester: LiveTransport? = null
     private var monitoringNetwork = false
 
@@ -710,7 +710,10 @@ class SessionController(private val context: Context) : SessionPlatform {
                     overlayPermissionGranted = Settings.canDrawOverlays(context),
                 )
             }
-            if (active) engine.updatePreferences(saved, draftOptions.autoReconnect)
+            if (active) {
+                engine.updatePreferences(saved, draftOptions.autoReconnect)
+                if (!saved.speechOutputActive) setEchoCancellation(false)
+            }
             if (targetChanged) configureMode()
             syncOverlay()
             true
@@ -1002,8 +1005,9 @@ class SessionController(private val context: Context) : SessionPlatform {
                 val origin = elapsedMs() - pcm.size / 32L // 16 kHz mono PCM16, in milliseconds
                 main.post { if (rawRecorder === startedRaw) recorder.captureStarted(origin) }
             }
+            // Retain the actual capture. Echo suppression may only change the recognition copy.
             startedRaw?.offer(pcm)
-            onChunk(pcm)
+            onChunk(player?.recognitionPCM(pcm) ?: pcm)
         }
         try {
             when (activeCaptureMode) {
@@ -1032,7 +1036,7 @@ class SessionController(private val context: Context) : SessionPlatform {
         val source = MicrophoneSource(
             onChunk,
             onError = { msg -> onError(localizedContext().formatLiveMessage(msg)) },
-            communication = loudspeaker || headset != null,
+            loudspeaker = loudspeaker,
             preferredDevice = headset,
         )
         try {
@@ -1095,7 +1099,7 @@ class SessionController(private val context: Context) : SessionPlatform {
                 onChunk = onChunk,
                 onError = { msg -> onError(localizedContext().formatLiveMessage(msg)) },
                 onSystemSilent = { main.post { if (mixedSource != null) engine.notice(LiveMessage.SystemAudioSilentNotice) } },
-                communication = loudspeaker || headset != null,
+                loudspeaker = loudspeaker,
                 preferredDevice = headset,
             )
             try {
@@ -1165,10 +1169,15 @@ class SessionController(private val context: Context) : SessionPlatform {
         releasingProjection = false
     }
 
+    private fun setEchoCancellation(enabled: Boolean): Boolean =
+        microphone?.setEchoCancellation(enabled) ?: mixedSource?.setEchoCancellation(enabled) ?: false
+
     override fun speech(): SpeechOutput {
         lateinit var created: SpeechPlayer
         created = SpeechPlayer(
             audioManager, main, voiceRoute = routing.bluetoothActive,
+            captureMode = activeCaptureMode,
+            setEchoCancellation = ::setEchoCancellation,
             onFocusLost = {
                 if (player === created) engine.interruptPlayback(LiveMessage.AudioFocusLost)
             },

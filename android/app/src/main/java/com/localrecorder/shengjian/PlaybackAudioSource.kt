@@ -136,7 +136,7 @@ class MixedAudioSource(
     private val onChunk: (ByteArray) -> Unit,
     private val onError: (LiveMessage) -> Unit,
     private val onSystemSilent: () -> Unit = {},
-    private val communication: Boolean = false,
+    private val loudspeaker: Boolean = false,
     private val preferredDevice: AudioDeviceInfo? = null,
 ) {
     private val mixer = AudioMixer()
@@ -147,7 +147,7 @@ class MixedAudioSource(
     private var mixerThread: Thread? = null
 
     val micSessionId: Int get() = microphone?.sessionId ?: 0
-    val echoCancelled: Boolean get() = microphone?.echoCancelled == true
+    fun setEchoCancellation(enabled: Boolean) = microphone?.setEchoCancellation(enabled) == true
 
     fun start() {
         failed.set(false)
@@ -161,7 +161,7 @@ class MixedAudioSource(
         val mic = MicrophoneSource(
             onChunk = mixer::pushMic,
             onError = ::failOnce,
-            communication = communication,
+            loudspeaker = loudspeaker,
             preferredDevice = preferredDevice,
         )
         sys.start()
