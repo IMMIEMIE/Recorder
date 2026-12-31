@@ -392,6 +392,8 @@
     <string name="audio_play">இயக்கு</string>
     <string name="audio_pause">இடைநிறுத்து</string>
     <string name="audio_speed">இயக்க வேகம் %1$s</string>
+    <string name="audio_player_collapse">ஒலி இயக்கியைச் சுருக்கு</string>
+    <string name="audio_player_expand">ஒலி இயக்கியை விரிவாக்கு</string>
     <string name="audio_export_section">மூல ஒலி (.m4a)</string>
     <string name="save_audio_file">ஒலியைச் சேமி (.m4a)</string>
     <string name="share_audio_file">ஒலியைப் பகிர் (.m4a)</string>

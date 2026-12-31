@@ -392,6 +392,8 @@
     <string name="audio_play">재생</string>
     <string name="audio_pause">일시정지</string>
     <string name="audio_speed">재생 속도 %1$s</string>
+    <string name="audio_player_collapse">녹음 플레이어 접기</string>
+    <string name="audio_player_expand">녹음 플레이어 펼치기</string>
     <string name="audio_export_section">원본 오디오 (.m4a)</string>
     <string name="save_audio_file">오디오 저장 (.m4a)</string>
     <string name="share_audio_file">오디오 공유 (.m4a)</string>

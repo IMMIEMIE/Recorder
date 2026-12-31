@@ -236,7 +236,10 @@ struct SessionAudioPlayerBar: View {
     let session: SessionRecord
     let store: SessionStore
     let player: SessionAudioPlayer
+    @Binding var collapsed: Bool
+    var canCollapse = true
 
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var dragging = false
     @State private var dragMs: Double = 0
     @State private var exporting = false
@@ -258,118 +261,208 @@ struct SessionAudioPlayerBar: View {
         rate == Float(Int(rate)) ? "\(Int(rate))×" : String(format: "%g×", rate)
     }
 
+    private func toggleCollapsed() {
+        if reduced {
+            collapsed.toggle()
+        } else {
+            withAnimation(.snappy(duration: 0.24)) {
+                collapsed.toggle()
+            }
+        }
+    }
+
     var body: some View {
         let totalLabel = SessionAudioTimeline.formatTime(ms: Int64(totalMs))
         let currentLabel = SessionAudioTimeline.formatTime(ms: displayedMs)
         let exportName = SessionExport.audioFileName(session)
+        let errorText = exportError ?? player.error
+        let isCollapsed = collapsed && canCollapse && errorText == nil
+        let progress = min(1, max(0, Double(displayedMs) / totalMs))
+        let nonDefaultSpeed = abs(player.rate - 1.0) > 0.01
 
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                Button {
-                    player.togglePlayPause()
-                } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.headline)
-                        .frame(width: 34, height: 34)
-                }
-                .buttonStyle(.glassProminent)
-                .tint(.deepJade)
-                .disabled(!player.hasPlayableAudio)
-                .accessibilityLabel(tr(player.isPlaying ? "audio_player_pause" : "audio_player_play"))
-                .accessibilityIdentifier("audio.playPause")
-
-                Slider(
-                    value: Binding(
-                        get: { dragging ? dragMs : Double(player.currentTimeMs) },
-                        set: { value in
-                            dragging = true
-                            dragMs = value
-                        }
-                    ),
-                    in: 0...totalMs,
-                    onEditingChanged: { editing in
-                        if editing {
-                            dragging = true
-                            dragMs = Double(player.currentTimeMs)
-                        } else {
-                            let target = Int64(dragMs.rounded())
-                            dragging = false
-                            player.seek(toMs: target)
-                        }
-                    }
-                )
-                .tint(.jade)
-                .disabled(!player.hasPlayableAudio)
-                .accessibilityLabel(tr("audio_player_progress"))
-                .accessibilityIdentifier("audio.scrubber")
-
-                Menu {
-                    ForEach(SessionAudioPlayer.supportedRates, id: \.self) { option in
-                        Button {
-                            player.setRate(option)
-                        } label: {
-                            if option == player.rate {
-                                Label(rateLabel(option), systemImage: "checkmark")
-                            } else {
-                                Text(rateLabel(option))
-                            }
-                        }
-                    }
-                } label: {
-                    Text(rateLabel(player.rate))
-                        .font(.caption.weight(.semibold))
-                        .monospacedDigit()
-                        .frame(minWidth: 38, minHeight: 28)
-                }
-                .buttonStyle(.glass)
-                .accessibilityLabel(tr("audio_player_speed"))
-                .accessibilityIdentifier("audio.speed")
-            }
-
-            HStack(spacing: 12) {
-                Text("\(currentLabel) / \(totalLabel)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                if exporting {
-                    HStack(spacing: 5) {
-                        ProgressView().controlSize(.mini)
-                        Text(tr("audio_export_merging")).font(.caption).foregroundStyle(.secondary)
-                    }
-                } else {
+        VStack(spacing: 0) {
+            VStack(spacing: 8) {
+                HStack(spacing: isCollapsed ? 10 : 8) {
                     Button {
-                        startAudioSave()
+                        player.togglePlayPause()
                     } label: {
-                        Label(tr("audio_export_save"), systemImage: "folder")
-                            .font(.caption.weight(.medium))
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(isCollapsed ? .subheadline.weight(.semibold) : .headline)
+                            .frame(width: isCollapsed ? 30 : 34, height: isCollapsed ? 30 : 34)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.glassProminent)
+                    .tint(.deepJade)
                     .disabled(!player.hasPlayableAudio)
-                    .accessibilityIdentifier("audio.save")
+                    .accessibilityLabel(tr(player.isPlaying ? "audio_player_pause" : "audio_player_play"))
+                    .accessibilityIdentifier("audio.playPause")
 
-                    ShareLink(
-                        item: SessionAudioTransferable(session: session, store: store),
-                        preview: SharePreview(exportName, image: Image(systemName: "waveform"))
-                    ) {
-                        Label(tr("audio_export_share"), systemImage: "square.and.arrow.up")
-                            .font(.caption.weight(.medium))
+                    if isCollapsed {
+                        Button {
+                            toggleCollapsed()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "waveform")
+                                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying && !reduced)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color.jade)
+                                Text("\(currentLabel) / \(totalLabel)")
+                                    .font(.caption.monospacedDigit().weight(.medium))
+                                    .foregroundStyle(player.isPlaying ? .primary : .secondary)
+                                    .lineLimit(1)
+                                if nonDefaultSpeed {
+                                    Text(rateLabel(player.rate))
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(.primary.opacity(0.08), in: Capsule())
+                                }
+                                if exporting {
+                                    ProgressView().controlSize(.mini)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .frame(minHeight: 32)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(tr("audio_player_expand"))
+                    } else {
+                        Slider(
+                            value: Binding(
+                                get: { dragging ? dragMs : Double(player.currentTimeMs) },
+                                set: { value in
+                                    dragging = true
+                                    dragMs = value
+                                }
+                            ),
+                            in: 0...totalMs,
+                            onEditingChanged: { editing in
+                                if editing {
+                                    dragging = true
+                                    dragMs = Double(player.currentTimeMs)
+                                } else {
+                                    let target = Int64(dragMs.rounded())
+                                    dragging = false
+                                    player.seek(toMs: target)
+                                }
+                            }
+                        )
+                        .tint(.jade)
+                        .disabled(!player.hasPlayableAudio)
+                        .accessibilityLabel(tr("audio_player_progress"))
+                        .accessibilityIdentifier("audio.scrubber")
+
+                        Menu {
+                            ForEach(SessionAudioPlayer.supportedRates, id: \.self) { option in
+                                Button {
+                                    player.setRate(option)
+                                } label: {
+                                    if option == player.rate {
+                                        Label(rateLabel(option), systemImage: "checkmark")
+                                    } else {
+                                        Text(rateLabel(option))
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text(rateLabel(player.rate))
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .frame(minWidth: 38, minHeight: 28)
+                        }
+                        .buttonStyle(.glass)
+                        .accessibilityLabel(tr("audio_player_speed"))
+                        .accessibilityIdentifier("audio.speed")
                     }
-                    .buttonStyle(.borderless)
-                    .disabled(!player.hasPlayableAudio)
-                    .accessibilityIdentifier("audio.share")
+
+                    if canCollapse {
+                        Button {
+                            toggleCollapsed()
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(isCollapsed ? 0 : 180))
+                                .frame(width: 30, height: 30)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(tr(isCollapsed ? "audio_player_expand" : "audio_player_collapse"))
+                        .accessibilityIdentifier("audio.collapseToggle")
+                    }
+                }
+
+                if !isCollapsed {
+                    HStack(spacing: 12) {
+                        Text("\(currentLabel) / \(totalLabel)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        if exporting {
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.mini)
+                                Text(tr("audio_export_merging")).font(.caption).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Button {
+                                startAudioSave()
+                            } label: {
+                                Label(tr("audio_export_save"), systemImage: "folder")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(!player.hasPlayableAudio)
+                            .accessibilityIdentifier("audio.save")
+
+                            ShareLink(
+                                item: SessionAudioTransferable(session: session, store: store),
+                                preview: SharePreview(exportName, image: Image(systemName: "waveform"))
+                            ) {
+                                Label(tr("audio_export_share"), systemImage: "square.and.arrow.up")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(!player.hasPlayableAudio)
+                            .accessibilityIdentifier("audio.share")
+                        }
+                    }
+                    .transition(.opacity)
+
+                    if let errorText {
+                        Text(errorText)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, isCollapsed ? 7 : 10)
 
-            if let errorText = exportError ?? player.error {
-                Text(errorText)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if isCollapsed {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.1))
+                        if progress > 0 {
+                            Rectangle()
+                                .fill(Color.jade)
+                                .frame(width: geo.size.width * progress)
+                        }
+                    }
+                }
+                .frame(height: 2.5)
+                .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .clipShape(.rect(cornerRadius: 18))
         .glassEffect(in: .rect(cornerRadius: 18))
+        .onChange(of: isCollapsed) { _, nowCollapsed in
+            if nowCollapsed {
+                dragging = false
+            }
+        }
         .fileExporter(
             isPresented: $showingFileExporter,
             document: exportDocument,

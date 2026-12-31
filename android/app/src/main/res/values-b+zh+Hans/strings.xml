@@ -392,6 +392,8 @@
     <string name="audio_play">播放录音</string>
     <string name="audio_pause">暂停播放</string>
     <string name="audio_speed">播放倍速 %1$s</string>
+    <string name="audio_player_collapse">折叠录音播放器</string>
+    <string name="audio_player_expand">展开录音播放器</string>
     <string name="audio_export_section">原始音频（.m4a）</string>
     <string name="save_audio_file">保存音频 (.m4a)</string>
     <string name="share_audio_file">分享音频 (.m4a)</string>

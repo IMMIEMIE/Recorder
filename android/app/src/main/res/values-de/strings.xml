@@ -392,6 +392,8 @@
     <string name="audio_play">Abspielen</string>
     <string name="audio_pause">Pause</string>
     <string name="audio_speed">Geschwindigkeit %1$s</string>
+    <string name="audio_player_collapse">Audioplayer einklappen</string>
+    <string name="audio_player_expand">Audioplayer ausklappen</string>
     <string name="audio_export_section">Original-Audio (.m4a)</string>
     <string name="save_audio_file">Audio speichern (.m4a)</string>
     <string name="share_audio_file">Audio teilen (.m4a)</string>

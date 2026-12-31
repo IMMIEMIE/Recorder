@@ -500,6 +500,8 @@
 "audio_player_pause" = "Wiedergabe pausieren";
 "audio_player_speed" = "Wiedergabegeschwindigkeit";
 "audio_player_progress" = "Wiedergabefortschritt";
+"audio_player_collapse" = "Audioplayer einklappen";
+"audio_player_expand" = "Audioplayer ausklappen";
 "audio_play_from_here" = "Ab hier abspielen";
 "audio_export_section" = "Original-Audio (M4A)";
 "audio_export_save" = "M4A sichern";

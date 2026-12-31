@@ -500,6 +500,8 @@
 "audio_player_pause" = "재생 일시정지";
 "audio_player_speed" = "재생 속도";
 "audio_player_progress" = "재생 위치";
+"audio_player_collapse" = "녹음 플레이어 접기";
+"audio_player_expand" = "녹음 플레이어 펼치기";
 "audio_play_from_here" = "여기서부터 재생";
 "audio_export_section" = "원본 오디오 (M4A)";
 "audio_export_save" = "M4A 저장";

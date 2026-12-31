@@ -380,3 +380,46 @@ private fun DialogueReview(exit: () -> Unit) {
 
 @PreviewTest @Preview(name = "PhoneSystemAudio", widthDp = 393, heightDp = 780, locale = "zh-rCN")
 @Composable fun PhoneSystemAudio() = Review(Page.Transcript, AudioSourceMode.SYSTEM_AND_MIC, initialRecording = false)
+
+@Preview(name = "AudioPlayerExpandedAndCollapsed", widthDp = 393, heightDp = 240, locale = "zh-rCN")
+@Composable
+fun AudioPlayerStatesPreview() {
+    var collapsed by remember { mutableStateOf(false) }
+    val sample = AudioPlaybackState(
+        sessionId = "preview",
+        totalDurationMs = 185_000L,
+        positionMs = 64_000L,
+        isPlaying = true,
+        speed = 1.25f,
+    )
+    ShengjianTheme {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SessionAudioPlayerBar(
+                    playback = sample,
+                    exportingAudio = false,
+                    onTogglePlay = {},
+                    onSeek = {},
+                    onCycleSpeed = {},
+                    onSaveAudio = {},
+                    onShareAudio = {},
+                    collapsed = collapsed,
+                    canCollapse = true,
+                    onToggleCollapsed = { collapsed = !collapsed },
+                )
+                SessionAudioPlayerBar(
+                    playback = sample,
+                    exportingAudio = false,
+                    onTogglePlay = {},
+                    onSeek = {},
+                    onCycleSpeed = {},
+                    onSaveAudio = {},
+                    onShareAudio = {},
+                    collapsed = true,
+                    canCollapse = true,
+                    onToggleCollapsed = {},
+                )
+            }
+        }
+    }
+}

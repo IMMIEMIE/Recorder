@@ -500,6 +500,8 @@
 "audio_player_pause" = "再生を一時停止";
 "audio_player_speed" = "再生速度";
 "audio_player_progress" = "再生位置";
+"audio_player_collapse" = "録音プレーヤーを折りたたむ";
+"audio_player_expand" = "録音プレーヤーを展開";
 "audio_play_from_here" = "ここから再生";
 "audio_export_section" = "オリジナル音声 (M4A)";
 "audio_export_save" = "M4A を保存";

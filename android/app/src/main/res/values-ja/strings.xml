@@ -392,6 +392,8 @@
     <string name="audio_play">再生</string>
     <string name="audio_pause">一時停止</string>
     <string name="audio_speed">再生速度 %1$s</string>
+    <string name="audio_player_collapse">録音プレーヤーを折りたたむ</string>
+    <string name="audio_player_expand">録音プレーヤーを展開</string>
     <string name="audio_export_section">元音声（.m4a）</string>
     <string name="save_audio_file">音声を保存 (.m4a)</string>
     <string name="share_audio_file">音声を共有 (.m4a)</string>
